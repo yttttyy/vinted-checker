@@ -1,0 +1,49 @@
+"""Telegram notifications about deals (optional; configure in the Settings tab)."""
+import html
+import logging
+
+import httpx
+
+from . import db
+
+log = logging.getLogger("notify")
+
+
+def _fmt(f: dict, it: dict) -> str:
+    e = html.escape
+    return (
+        f"🔥 <b>{e(it.get('title') or '')}</b>\n"
+        f"Фильтр: {e(f['name'])}\n"
+        f"Цена: <b>{it['price']:.2f}</b> {e(it.get('currency') or '')} · рынок ≈ {it['ref_price']:.2f} "
+        f"({it['ref_n']} шт., {e(it['ref_level'])})\n"
+        f"Скидка: {it['discount'] * 100:.0f}% · Профит: <b>{it['profit']:+.2f}</b> · ROI {it['roi'] * 100:.0f}%\n"
+        f"{e(it.get('brand') or '')} · {e(it.get('size') or '')} · {e(it.get('status') or '')}\n"
+        f"Score {it['score']:.0f}\n{e(it.get('url') or '')}"
+    )
+
+
+async def send_deal(f: dict, it: dict) -> bool:
+    token = db.get_setting("tg_token")
+    chat = db.get_setting("tg_chat_id")
+    if not token or not chat:
+        return True  # nothing configured — treat as "handled"
+    min_score = float(db.get_setting("tg_min_score", "0") or 0)
+    if (it.get("score") or 0) < min_score:
+        return True
+    return await send_text(_fmt(f, it), token, chat)
+
+
+async def send_text(text: str, token: str | None = None, chat: str | None = None) -> bool:
+    token = token or db.get_setting("tg_token")
+    chat = chat or db.get_setting("tg_chat_id")
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                             json={"chat_id": chat, "text": text, "parse_mode": "HTML",
+                                   "disable_web_page_preview": False})
+        if r.status_code != 200:
+            log.warning("telegram: %s %s", r.status_code, r.text[:200])
+        return r.status_code == 200
+    except httpx.HTTPError as e:
+        log.warning("telegram: %r", e)
+        return False

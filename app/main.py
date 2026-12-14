@@ -1,0 +1,260 @@
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import analyzer, db, notify, scanner
+from .vinted import DOMAINS, STATUSES, get_client, parse_catalog_url
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    db.conn()
+    task = asyncio.create_task(scanner.loop())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="Vinted Checker", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(STATIC, "index.html"))
+
+
+# ---------------- filters ----------------
+
+class FilterIn(BaseModel):
+    name: str
+    domain: str = "fr"
+    search_text: str = ""
+    catalog_ids: str = ""
+    brand_ids: str = ""
+    size_ids: str = ""
+    status_ids: str = ""
+    price_from: Optional[float] = None
+    price_to: Optional[float] = None
+    include_words: str = ""
+    exclude_words: str = ""
+    interval_sec: int = 120
+    min_profit: float = 5
+    min_discount: float = 0.25
+    shipping_cost: float = 3.5
+    resale_discount: float = 0.05
+    min_samples: int = 10
+    window_days: int = 14
+    enabled: bool = True
+    notify: bool = True
+
+
+FIELDS = list(FilterIn.model_fields)
+
+
+@app.get("/api/meta")
+def meta():
+    return {"domains": DOMAINS, "statuses": STATUSES, "demo": os.environ.get("VC_DEMO") == "1"}
+
+
+@app.get("/api/filters")
+def list_filters():
+    rows = db.query("SELECT * FROM filters ORDER BY id")
+    since = db.now() - 86400
+    for r in rows:
+        c = db.one("SELECT COUNT(*) n, SUM(is_deal) d FROM items WHERE filter_id=? AND first_seen>=?", (r["id"], since))
+        r["items_24h"], r["deals_24h"] = c["n"] or 0, c["d"] or 0
+        r["total_items"] = db.one("SELECT COUNT(*) n FROM items WHERE filter_id=?", (r["id"],))["n"]
+    return rows
+
+
+@app.post("/api/filters")
+async def create_filter(f: FilterIn):
+    d = f.model_dump()
+    fid = db.execute("INSERT INTO filters(%s, created_at) VALUES(%s, ?)" % (",".join(FIELDS), ",".join("?" * len(FIELDS))),
+                     (*[d[k] for k in FIELDS], db.now()))
+    row = db.one("SELECT * FROM filters WHERE id=?", (fid,))
+    if row["enabled"]:
+        asyncio.create_task(scanner.scan_filter(row))
+    return row
+
+
+@app.put("/api/filters/{fid}")
+def update_filter(fid: int, f: FilterIn):
+    d = f.model_dump()
+    if not db.one("SELECT id FROM filters WHERE id=?", (fid,)):
+        raise HTTPException(404)
+    db.execute("UPDATE filters SET %s WHERE id=?" % ",".join(f"{k}=?" for k in FIELDS), (*[d[k] for k in FIELDS], fid))
+    return db.one("SELECT * FROM filters WHERE id=?", (fid,))
+
+
+@app.delete("/api/filters/{fid}")
+def delete_filter(fid: int):
+    db.execute("DELETE FROM items WHERE filter_id=?", (fid,))
+    db.execute("DELETE FROM scan_log WHERE filter_id=?", (fid,))
+    db.execute("DELETE FROM filters WHERE id=?", (fid,))
+    return {"ok": True}
+
+
+@app.post("/api/filters/{fid}/scan")
+async def scan_now(fid: int):
+    row = db.one("SELECT * FROM filters WHERE id=?", (fid,))
+    if not row:
+        raise HTTPException(404)
+    return await scanner.scan_filter(row)
+
+
+class UrlIn(BaseModel):
+    url: str
+
+
+@app.post("/api/parse-url")
+def parse_url(u: UrlIn):
+    return parse_catalog_url(u.url)
+
+
+# ---------------- items ----------------
+
+SORTS = {"new": "i.first_seen DESC", "score": "i.score DESC", "profit": "i.profit DESC",
+         "discount": "i.discount DESC", "price": "i.price ASC"}
+
+
+@app.get("/api/items")
+def list_items(filter_id: Optional[int] = None, deals_only: bool = False, starred: bool = False,
+               min_score: float = 0, q: str = "", sort: str = "new", hours: float = 0,
+               limit: int = 60, offset: int = 0):
+    where, args = ["i.hidden=0"], []
+    if filter_id:
+        where.append("i.filter_id=?"); args.append(filter_id)
+    if deals_only:
+        where.append("i.is_deal=1")
+    if starred:
+        where.append("i.starred=1")
+    if min_score:
+        where.append("i.score>=?"); args.append(min_score)
+    if q:
+        where.append("(i.title LIKE ? OR i.brand LIKE ?)"); args += [f"%{q}%", f"%{q}%"]
+    if hours:
+        where.append("i.first_seen>=?"); args.append(db.now() - hours * 3600)
+    order = SORTS.get(sort, SORTS["new"])
+    sql = ("SELECT i.*, f.name AS filter_name FROM items i JOIN filters f ON f.id=i.filter_id WHERE "
+           + " AND ".join(where) + f" ORDER BY {order} LIMIT ? OFFSET ?")
+    rows = db.query(sql, (*args, min(limit, 300), offset))
+    total = db.one("SELECT COUNT(*) n FROM items i WHERE " + " AND ".join(where), args)["n"]
+    return {"items": rows, "total": total}
+
+
+@app.get("/api/items/{iid}")
+def item_detail(iid: int):
+    it = db.one("SELECT i.*, f.name AS filter_name FROM items i JOIN filters f ON f.id=i.filter_id WHERE i.id=?", (iid,))
+    if not it:
+        raise HTTPException(404)
+    comps = analyzer.item_comparables(it)
+    return {
+        "item": it,
+        "comparables": comps,
+        "comparables_stats": analyzer.describe([c["price"] for c in comps]),
+        "price_history": db.query("SELECT price, ts FROM price_history WHERE vinted_id=? ORDER BY ts", (it["vinted_id"],)),
+        "seller_items": db.query("SELECT id, title, price, first_seen FROM items WHERE seller_id=? AND id<>? "
+                                 "ORDER BY first_seen DESC LIMIT 20", (it["seller_id"], iid)) if it["seller_id"] else [],
+    }
+
+
+class ItemFlags(BaseModel):
+    starred: Optional[bool] = None
+    hidden: Optional[bool] = None
+
+
+@app.post("/api/items/{iid}")
+def item_flags(iid: int, fl: ItemFlags):
+    if fl.starred is not None:
+        db.execute("UPDATE items SET starred=? WHERE id=?", (int(fl.starred), iid))
+    if fl.hidden is not None:
+        db.execute("UPDATE items SET hidden=? WHERE id=?", (int(fl.hidden), iid))
+    return {"ok": True}
+
+
+# ---------------- analytics ----------------
+
+@app.get("/api/analytics/{fid}")
+def analytics(fid: int, days: int = 14):
+    return analyzer.filter_analytics(fid, days)
+
+
+class ProbeIn(BaseModel):
+    url: str = ""
+    filter: Optional[FilterIn] = None
+    pages: int = 2
+
+
+@app.post("/api/probe")
+async def probe(p: ProbeIn):
+    """One-off market research: fetch a few pages, return price stats without saving."""
+    f = p.filter.model_dump() if p.filter else {}
+    if p.url:
+        f.update({k: v for k, v in parse_catalog_url(p.url).items() if v not in (None, "")})
+    f.setdefault("domain", "fr")
+    f["id"] = "probe"
+    client = get_client(f["domain"])
+    items = []
+    try:
+        for page in range(1, max(1, min(p.pages, 5)) + 1):
+            batch = await client.search(f, page=page)
+            items += batch
+            if len(batch) < 96:
+                break
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Vinted: {e}")
+    prices = [i["price"] for i in items if i["price"]]
+    by_brand = {}
+    for i in items:
+        by_brand.setdefault(i["brand"] or "—", []).append(i["price"])
+    brands = sorted(({"key": k, **analyzer.describe(v)} for k, v in by_brand.items()), key=lambda x: -x["n"])
+    brand_median = {b["key"]: b["median"] for b in brands if b["n"] >= 5}
+    overall = analyzer.describe(prices)
+    for i in items:
+        ref = brand_median.get(i["brand"] or "—") or overall.get("median")
+        i["ref_price"] = ref
+        i["discount"] = round(1 - i["price"] / ref, 3) if ref and i["price"] else None
+    items.sort(key=lambda i: -(i["discount"] or -9))
+    return {"params": f, "stats": overall, "brands": brands[:30], "items": items[:60]}
+
+
+# ---------------- settings ----------------
+
+SETTING_KEYS = ["tg_token", "tg_chat_id", "tg_min_score"]
+
+
+@app.get("/api/settings")
+def get_settings():
+    return {k: db.get_setting(k) for k in SETTING_KEYS}
+
+
+@app.post("/api/settings")
+def save_settings(s: dict):
+    for k in SETTING_KEYS:
+        if k in s:
+            db.set_setting(k, str(s[k] or ""))
+    return {"ok": True}
+
+
+@app.post("/api/settings/test-telegram")
+async def test_tg():
+    ok = await notify.send_text("✅ Vinted Checker: тестовое сообщение")
+    return {"ok": ok}
+
+
+@app.get("/api/status")
+def status():
+    return {**scanner.status, "running": sorted(scanner._running), "demo": os.environ.get("VC_DEMO") == "1",
+            "items": db.one("SELECT COUNT(*) n FROM items")["n"],
+            "deals_24h": db.one("SELECT COUNT(*) n FROM items WHERE is_deal=1 AND first_seen>=?", (db.now() - 86400,))["n"]}
