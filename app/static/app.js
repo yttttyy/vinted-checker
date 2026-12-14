@@ -216,6 +216,7 @@ function openFilter(f) {
   $("#filter-dlg-title").textContent = f?.id ? "Редактировать фильтр" : "Новый фильтр";
   $("#filter-form").reset();
   $("#f-url").value = "";
+  $("#f-note").textContent = "";
   fillForm({ ...DEFAULTS, name: "", search_text: "", catalog_ids: "", brand_ids: "", size_ids: "", status_ids: "", price_from: "", price_to: "", include_words: "", exclude_words: "", extra_params: "", ...(f || {}) });
   $("#filter-dlg").showModal();
 }
@@ -223,12 +224,15 @@ $("#new-filter").onclick = () => openFilter(null);
 $("#f-statuses").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (c) c.classList.toggle("on"); });
 $("#f-parse").onclick = async () => {
   try {
+    $("#f-note").textContent = "Загружаю…";
     const p = await api("/api/parse-url", { method: "POST", body: { url: $("#f-url").value } });
+    $("#f-note").textContent = p.note || "";
     const form = $("#filter-form");
-    if (!form.elements.name.value) p.name = p.search_text || "Фильтр " + (FILTERS.length + 1);
+    if (!form.elements.name.value) p.name = p.name_hint || p.search_text || "Фильтр " + (FILTERS.length + 1);
+    delete p.note; delete p.name_hint;
     fillForm({ ...Object.fromEntries([...form.elements].filter((e) => e.name).map((e) => [e.name, e.type === "checkbox" ? e.checked : e.value])),
       min_discount: form.elements.min_discount_pct.value / 100, resale_discount: form.elements.resale_discount_pct.value / 100, ...p });
-  } catch (e) { alert("Не удалось разобрать ссылку: " + e.message); }
+  } catch (e) { $("#f-note").textContent = "Не удалось разобрать ссылку: " + e.message; }
 };
 $("#filter-form").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
@@ -310,7 +314,7 @@ $("#probe-go").onclick = async () => {
     const r = await api("/api/probe", { method: "POST", body: { url: $("#probe-url").value, pages: Number($("#probe-pages").value) } });
     lastProbe = r;
     const s = r.stats;
-    $("#probe-body").innerHTML = s.n ? `
+    $("#probe-body").innerHTML = (r.note ? `<div class="card note-card">${esc(r.note)}</div>` : "") + (s.n ? `
       <div class="stats">
         <div class="stat"><div class="v">${s.n}</div><div class="l">объявлений</div></div>
         <div class="stat"><div class="v">${money(s.median)}</div><div class="l">медиана</div></div>
@@ -322,15 +326,20 @@ $("#probe-go").onclick = async () => {
           ${r.brands.map((b) => `<tr><td>${esc(b.key)}</td><td class="num">${b.n}</td><td class="num">${money(b.q1)}</td><td class="num">${money(b.median)}</td><td class="num">${money(b.q3)}</td></tr>`).join("")}</tbody></table></div>
         <div class="card"><h3>Дешевле всего относительно рынка</h3><table class="tbl"><thead><tr><th>Объявление</th><th class="num">цена</th><th class="num">рынок</th><th class="num">скидка</th></tr></thead><tbody>
           ${r.items.slice(0, 25).map((i) => `<tr><td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.title)}</a><br><span class="muted">${esc(i.status)} · ${esc(i.size)}</span></td><td class="num">${money(i.price)}</td><td class="num">${money(i.ref_price)}</td><td class="num ${sign(i.discount)}">${pct(i.discount)}</td></tr>`).join("")}</tbody></table></div>
-      </div>` : '<div class="empty">Ничего не найдено</div>';
+      </div>` : '<div class="empty">Ничего не найдено</div>');
   } catch (e) {
     $("#probe-body").innerHTML = `<div class="card err">Ошибка: ${esc(e.message)}</div>`;
   } finally { btn.disabled = false; btn.textContent = "Анализ"; }
 };
 $("#probe-save").onclick = async () => {
   if (!$("#probe-url").value) return alert("Вставьте ссылку");
-  const p = await api("/api/parse-url", { method: "POST", body: { url: $("#probe-url").value } });
-  openFilter({ ...DEFAULTS, ...p, name: p.search_text || "Новый фильтр" });
+  let p;
+  try { p = await api("/api/parse-url", { method: "POST", body: { url: $("#probe-url").value } }); }
+  catch (e) { return alert(e.message); }
+  const note = p.note; const name = p.name_hint || p.search_text || "Новый фильтр";
+  delete p.note; delete p.name_hint;
+  openFilter({ ...DEFAULTS, ...p, name });
+  $("#f-note").textContent = note || "";
 };
 
 /* ---------------- settings ---------------- */

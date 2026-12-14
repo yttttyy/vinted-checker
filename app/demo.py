@@ -50,6 +50,13 @@ class DemoClient:
         n = per_page if first or page > 1 else random.randint(3, 15)
         return [self._item(f) for _ in range(n)]
 
+    async def similar_filter(self, url):
+        from .vinted import item_ref, parse_catalog_url
+        _, slug = item_ref(url)
+        out = parse_catalog_url(self.base + "/catalog")
+        out.update(search_text=slug, name_hint=slug, note=f"Демо: ищу похожие по названию «{slug}».")
+        return out
+
     async def item_state(self, vinted_id):
         return random.choice(["active", "active", "reserved", "sold"])
 

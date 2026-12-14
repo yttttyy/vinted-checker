@@ -195,7 +195,7 @@ filter_params = api_params
 _KNOWN = {"search_text", "catalog[]", "catalog_ids[]", "catalog_ids", "catalog", "brand_ids[]", "brand_ids",
           "brand_id", "size_ids[]", "size_ids", "status_ids[]", "status_ids", "status[]", "price_from",
           "price_to", "currency", "order", "page", "per_page", "time", "search_id", "search_session_id",
-          "disabled_personalization"}
+          "disabled_personalization", "search_start_type", "referrer", "ref"}
 
 
 def parse_catalog_url(url: str) -> dict:
@@ -240,6 +240,21 @@ def parse_catalog_url(url: str) -> dict:
         if cid.isdigit():
             out["catalog_ids"] = cid
     return out
+
+
+_ITEM_RX = re.compile(r"/items/(\d+)(?:-([^/?#]*))?")
+
+
+def item_ref(url: str) -> tuple[int, str] | None:
+    """(item id, slug words) if the URL points at a single listing, else None."""
+    m = _ITEM_RX.search(urlparse(url if "://" in url else "https://" + url.strip()).path)
+    if not m:
+        return None
+    return int(m.group(1)), (m.group(2) or "").replace("-", " ").strip()
+
+
+def has_search(f: dict) -> bool:
+    return any(f.get(k) for k in ("search_text", "catalog_ids", "brand_ids", "size_ids", "extra_params"))
 
 
 # ---------- Next.js RSC ("flight") payload of the catalog page ----------
@@ -463,6 +478,50 @@ class VintedClient:
                 self._api_retry_at = time.time() + 6 * 3600
             self.last_mode = "page"
             return await self._search_page(f, page)
+
+    async def similar_filter(self, url: str) -> dict:
+        """Filter fields for "listings like this one": the item page links to its model
+        (`model_nav` attribute -> catalog + brand_collection ids); otherwise brand + name."""
+        ref = item_ref(url)
+        vid, slug = ref
+        payload = ""
+        async with self._lock:
+            try:
+                r = await self._get(f"{self.base}/items/{vid}", None,
+                                    lambda: {"Accept": "text/x-component", "RSC": "1", "Referer": self.base + "/"})
+                if r.status_code == 404:
+                    raise VintedError("объявление не найдено (возможно, удалено)")
+                if r.status_code < 400:
+                    payload = flight_decode(r.text)
+            except VintedError as e:
+                if "не найдено" in str(e):
+                    raise
+                log.info("item page %s: %s", vid, e)
+        attrs = {}
+        for v in flight_values(payload, "attributes"):
+            if isinstance(v, list) and any(isinstance(a, dict) and a.get("code") for a in v):
+                attrs = {a["code"]: (a.get("data") or {}) for a in v if isinstance(a, dict) and a.get("code")}
+                break
+        name = None
+        for v in flight_values(payload, "jsonLd"):
+            if isinstance(v, dict) and v.get("name"):
+                name = v["name"]
+                break
+        model, brand = attrs.get("model_nav") or {}, attrs.get("brand") or {}
+        if model.get("url"):
+            out = parse_catalog_url(self.base + model["url"])
+            out["note"] = f"Это ссылка на объявление. Анализирую все объявления модели «{model.get('value')}»."
+            out["name_hint"] = model.get("value") or name or slug
+        else:
+            out = parse_catalog_url(self.base + "/catalog")
+            out["search_text"] = name or slug
+            if brand.get("id"):
+                out["brand_ids"] = str(brand["id"])
+            what = f"«{out['search_text']}»" + (f", бренд {brand.get('value')}" if brand.get("value") else "")
+            out["note"] = (f"Это ссылка на объявление. Модель на нём не указана, ищу похожие по названию: {what}. "
+                           "Точнее будет выбрать категорию и модель в фильтрах сайта и вставить ссылку на поиск.")
+            out["name_hint"] = name or slug
+        return out
 
     async def item_state(self, vinted_id: int) -> str | None:
         """Best effort: 'sold' / 'reserved' / 'gone' / 'active', None if unknown."""

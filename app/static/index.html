@@ -58,7 +58,7 @@
 
   <!-- PROBE -->
   <section id="tab-probe" class="tab">
-    <p class="muted">Разовый анализ рынка без сохранения: вставьте ссылку на поиск Vinted (как в адресной строке браузера) — получите распределение цен, медианы по брендам и самые дешёвые относительно рынка объявления.</p>
+    <p class="muted">Разовый анализ рынка без сохранения. Вставьте ссылку на <b>поиск</b> Vinted (настройте фильтры на сайте и скопируйте адресную строку) или ссылку на <b>объявление</b> — тогда чекер найдёт объявления той же модели. Получите распределение цен, медианы по брендам и самые дешёвые относительно рынка объявления.</p>
     <div class="toolbar">
       <input id="probe-url" class="grow" placeholder="https://www.vinted.lt/catalog?search_text=iphone%2013&price_from=150&price_to=400">
       <select id="probe-pages"><option value="1">1 стр.</option><option value="2" selected>2 стр.</option><option value="3">3 стр.</option><option value="5">5 стр.</option></select>
@@ -97,7 +97,7 @@
 <dialog id="filter-dlg">
   <form method="dialog" class="form" id="filter-form">
     <h3 id="filter-dlg-title">Фильтр</h3>
-    <label class="full">Вставить ссылку с Vinted (заполнит поля)<div class="row"><input id="f-url" placeholder="https://www.vinted.lt/catalog?..."><button type="button" id="f-parse" class="ghost">Разобрать</button></div></label>
+    <label class="full">Вставить ссылку с Vinted (заполнит поля)<div class="row"><input id="f-url" placeholder="https://www.vinted.lt/catalog?..."><button type="button" id="f-parse" class="ghost">Разобрать</button></div><span id="f-note" class="note"></span></label>
     <div class="cols">
       <label>Название<input name="name" required></label>
       <label>Домен<select name="domain"></select></label>

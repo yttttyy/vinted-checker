@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import analyzer, db, notify, scanner
-from .vinted import DEFAULT_DOMAIN, DOMAINS, STATUSES, get_client, parse_catalog_url
+from .vinted import DEFAULT_DOMAIN, DOMAINS, STATUSES, VintedError, get_client, has_search, item_ref, parse_catalog_url
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -118,9 +118,26 @@ class UrlIn(BaseModel):
     url: str
 
 
+async def resolve_url(url: str) -> dict:
+    """Search URL -> filter fields. Item URL -> fields for "listings like this one"."""
+    if not url.strip():
+        raise HTTPException(400, "Вставьте ссылку на поиск Vinted")
+    if item_ref(url):
+        domain = parse_catalog_url(url)["domain"]
+        try:
+            return await get_client(domain).similar_filter(url)
+        except VintedError as e:
+            raise HTTPException(502, f"Vinted: {e}")
+    out = parse_catalog_url(url)
+    if not has_search(out):
+        out["note"] = ("В ссылке нет параметров поиска — получится просто лента всех новых вещей. "
+                       "Выберите на сайте категорию/бренд/модель или введите запрос и скопируйте ссылку уже после этого.")
+    return out
+
+
 @app.post("/api/parse-url")
-def parse_url(u: UrlIn):
-    return parse_catalog_url(u.url)
+async def parse_url(u: UrlIn):
+    return await resolve_url(u.url)
 
 
 # ---------------- items ----------------
@@ -201,8 +218,14 @@ class ProbeIn(BaseModel):
 async def probe(p: ProbeIn):
     """One-off market research: fetch a few pages, return price stats without saving."""
     f = p.filter.model_dump() if p.filter else {}
+    note = None
     if p.url:
-        f.update({k: v for k, v in parse_catalog_url(p.url).items() if v not in (None, "")})
+        parsed = await resolve_url(p.url)
+        note = parsed.pop("note", None)
+        parsed.pop("name_hint", None)
+        f.update({k: v for k, v in parsed.items() if v not in (None, "")})
+    if not has_search(f):
+        raise HTTPException(400, note or "В ссылке нет параметров поиска")
     f.setdefault("domain", DEFAULT_DOMAIN)
     f["id"] = "probe"
     client = get_client(f["domain"])
@@ -227,7 +250,7 @@ async def probe(p: ProbeIn):
         i["ref_price"] = ref
         i["discount"] = round(1 - i["price"] / ref, 3) if ref and i["price"] else None
     items.sort(key=lambda i: -(i["discount"] or -9))
-    return {"params": f, "stats": overall, "brands": brands[:30], "items": items[:60]}
+    return {"params": f, "note": note, "stats": overall, "brands": brands[:30], "items": items[:60]}
 
 
 # ---------------- settings ----------------

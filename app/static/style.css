@@ -29,6 +29,9 @@ button.wide { display: block; margin: 16px auto; }
 button.small { padding: 3px 8px; font-size: 12px; }
 .chk { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
 .muted { color: var(--muted); }
+.note { color: var(--warn); font-size: 13px; }
+.note:empty { display: none; }
+.card.note-card { border-color: #5a4a22; color: var(--warn); }
 .mono { font-family: var(--mono); }
 .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); }
 
