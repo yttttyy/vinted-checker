@@ -79,6 +79,7 @@ dialog::backdrop { background: #000b; }
 .form label.chk { flex-direction: row; font-size: 14px; }
 .form h3 { margin-top: 0; } .form h4 { margin: 14px 0 10px; color: var(--muted); font-weight: 500; }
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.cols .full-row { grid-column: 1 / -1; }
 .cols.three { grid-template-columns: repeat(3, 1fr); align-items: end; }
 .row { display: flex; gap: 8px; align-items: center; }
 .row > input { flex: 1; min-width: 0; }

@@ -1,33 +1,44 @@
-"""Minimal client for Vinted's public catalog API (the same one the website uses).
+"""Client for Vinted search (unofficial: Vinted has no public API).
 
-Vinted has no official public API. The site hands out an anonymous session cookie
-(`access_token_web`) on the first page load; with it, /api/v2/catalog/items works
-without logging in. The client refreshes the cookie on 401/403 and backs off on 429.
+History: until ~2026-09-08 the site served `/api/v2/catalog/items`; that route now
+returns 404. Two transports replace it, tried in this order:
+
+1. "api"  — JSON from `https://api.vinted.<tld>/svc-catalogue/items`, with the
+   anonymous session (cookies + X-Anon-Id) from the home page. Light (~100 KB).
+2. "page" — the catalog page itself, `https://www.vinted.<tld>/catalog?...` with the
+   `RSC: 1` header: Next.js returns its server-component payload, which embeds the
+   96 result rows. Heavy (several MB) but it is what the website itself renders.
+
+If "api" fails (404/400/not JSON), the client switches to "page" and retries "api"
+again a few hours later. Force one with VC_MODE=api or VC_MODE=page.
 """
 import asyncio
+import json
 import logging
 import os
 import random
+import re
 import time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 import httpx
 
 log = logging.getLogger("vinted")
 
 USER_AGENTS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0",
 ]
 
-# Vinted "status" (condition) ids
+# Vinted "status" (condition) ids used in search filters
 STATUSES = {
     "6": "Новое с биркой",
     "1": "Новое без бирки",
     "2": "Очень хорошее",
     "3": "Хорошее",
     "4": "Удовлетворительное",
+    "7": "Не полностью работает",
 }
 
 # Default country site; override with VC_DOMAIN=fr / de / pl ...
@@ -35,6 +46,11 @@ DEFAULT_DOMAIN = os.environ.get("VC_DOMAIN", "lt")
 
 DOMAINS = ["lt", "lv", "ee", "pl", "de", "fr", "it", "es", "nl", "be", "at", "cz", "sk", "pt", "lu", "co.uk", "com", "se", "dk", "fi", "ro", "hu", "hr", "gr", "ie"]
 
+LOCALES = {"lt": "lt-LT", "lv": "lv-LV", "ee": "et-EE", "pl": "pl-PL", "de": "de-DE", "fr": "fr-FR",
+           "it": "it-IT", "es": "es-ES", "nl": "nl-NL", "be": "fr-BE", "at": "de-AT", "cz": "cs-CZ",
+           "sk": "sk-SK", "pt": "pt-PT", "lu": "fr-LU", "co.uk": "en-GB", "com": "en-US", "se": "sv-SE",
+           "dk": "da-DK", "fi": "fi-FI", "ro": "ro-RO", "hu": "hu-HU", "hr": "hr-HR", "gr": "el-GR",
+           "ie": "en-IE"}
 
 class VintedError(Exception):
     pass
@@ -51,77 +67,171 @@ def _money(v):
         return None
 
 
-def normalize(it: dict, base: str) -> dict:
-    """Bring an API item to a flat dict; tolerant to both old and new payload formats."""
-    photo = it.get("photo") or ((it.get("photos") or [None])[0]) or {}
-    price = _money(it.get("price"))
-    currency = (it.get("price") or {}).get("currency_code") if isinstance(it.get("price"), dict) else it.get("currency")
-    created = None
-    hr = photo.get("high_resolution") or {}
-    if hr.get("timestamp"):
-        created = float(hr["timestamp"])
-    user = it.get("user") or {}
-    url = it.get("url") or f"{base}/items/{it.get('id')}"
+def _g(d: dict, *keys):
+    """First non-empty value among snake_case / camelCase spellings."""
+    for k in keys:
+        v = d.get(k)
+        if v not in (None, "", [], {}):
+            return v
+    return None
+
+
+def _int(v, default=0):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def normalize(it: dict, base: str) -> dict | None:
+    """Flatten one search row. Accepts the old snake_case API items, the svc-catalogue
+    items and the camelCase `productItem` rows embedded in the catalog page."""
+    if isinstance(it.get("productItem"), dict):
+        it = it["productItem"]
+    vid = _int(_g(it, "id"), 0) or _int((_g(it, "item_box", "itemBox") or {}).get("item_id"), 0)
+    if not vid:
+        return None
+    price_raw = it.get("price")
+    currency = None
+    if isinstance(price_raw, dict):
+        currency = _g(price_raw, "currency_code", "currencyCode")
+    currency = currency or it.get("currency") or "EUR"
+
+    photos = it.get("photos") if isinstance(it.get("photos"), list) else []
+    photo = it.get("photo") if isinstance(it.get("photo"), dict) else (photos[0] if photos and isinstance(photos[0], dict) else {})
+    photo_url = _g(photo, "url", "fullSizeUrl", "full_size_url") or _g(it, "thumbnailUrl", "thumbnail_url") or ""
+    if not isinstance(photo_url, str):
+        photo_url = ""
+    hr = _g(photo, "high_resolution", "highResolution") or {}
+    created = float(hr["timestamp"]) if isinstance(hr, dict) and hr.get("timestamp") else None
+
+    box = _g(it, "item_box", "itemBox") or {}
+    first_line = (_g(box, "first_line", "firstLine") or "").strip()
+    second_line = (_g(box, "second_line", "secondLine") or "").strip()
+
+    brand = _g(it, "brand_title", "brandTitle")
+    if not brand and isinstance(it.get("brand"), dict):
+        brand = _g(it["brand"], "title", "name")
+    size = _g(it, "size_title", "sizeTitle") or ""
+    status = it.get("status")
+    if isinstance(status, dict):
+        status = _g(status, "title", "value", "name")
+    # The item box second line is "<size> · <condition>" or just "<condition>"
+    parts = [p.strip() for p in re.split(r"\s*[·•|]\s*", second_line) if p.strip()]
+    if not status and parts:
+        status = parts[-1]
+    if not size and len(parts) > 1:
+        size = parts[0]
+    if not brand and first_line:
+        brand = first_line  # Vinted-normalised brand (+ model for electronics)
+
+    user = it.get("user") if isinstance(it.get("user"), dict) else {}
+    url = it.get("url") or it.get("path") or f"/items/{vid}"
     if url.startswith("/"):
         url = base + url
     return {
-        "vinted_id": int(it["id"]),
-        "title": it.get("title") or "",
-        "brand": (it.get("brand_title") or "").strip(),
-        "size": it.get("size_title") or "",
-        "status": it.get("status") or "",
-        "price": price,
-        "total": _money(it.get("total_item_price")),
-        "currency": currency or "EUR",
+        "vinted_id": vid,
+        "title": it.get("title") or first_line or "",
+        "brand": (brand or "").strip(),
+        "size": size or "",
+        "status": status or "",
+        "price": _money(price_raw),
+        "total": _money(_g(it, "total_item_price", "totalItemPrice")),
+        "currency": currency,
         "url": url,
-        "photo": photo.get("url") or "",
-        "seller": user.get("login") or "",
-        "seller_id": user.get("id"),
-        "favourites": int(it.get("favourite_count") or 0),
-        "views": int(it.get("view_count") or 0),
+        "photo": photo_url,
+        "seller": _g(user, "login", "name") or "",
+        "seller_id": _int(user.get("id"), None),
+        "favourites": _int(_g(it, "favourite_count", "favouriteCount"), 0),
+        "views": _int(_g(it, "view_count", "viewCount"), 0),
         "created_ts": created,
+        "promoted": bool(_g(it, "promoted", "isPromoted")),
     }
 
 
-def filter_params(f: dict, page: int = 1, per_page: int = 96) -> dict:
-    p = {"page": page, "per_page": per_page, "order": "newest_first"}
+def _ids(v) -> list[str]:
+    return [x.strip() for x in str(v or "").split(",") if x.strip()]
+
+
+def api_params(f: dict, page: int = 1) -> dict:
+    """Query for api.vinted.<tld>/svc-catalogue/items."""
+    p = {"page": page, "per_page": 96, "order": "newest_first"}
     if f.get("search_text"):
         p["search_text"] = f["search_text"]
-    for key in ("catalog_ids", "brand_ids", "size_ids", "status_ids"):
-        if f.get(key):
-            p[key] = ",".join(x.strip() for x in str(f[key]).split(",") if x.strip())
+    for field, attr in (("catalog_ids", "catalog"), ("brand_ids", "brand"),
+                        ("size_ids", "size"), ("status_ids", "status")):
+        if _ids(f.get(field)):
+            p[f"attribute_ids[{attr}]"] = ",".join(_ids(f[field]))
     if f.get("price_from") not in (None, ""):
         p["price_from"] = f["price_from"]
     if f.get("price_to") not in (None, ""):
         p["price_to"] = f["price_to"]
+    if "price_from" in p or "price_to" in p:
+        p["currency"] = "EUR"
     return p
 
 
+def page_params(f: dict, page: int = 1) -> list[tuple[str, str]]:
+    """Query for www.vinted.<tld>/catalog — exactly what the website puts in its URL."""
+    p: list[tuple[str, str]] = [("order", "newest_first"), ("page", str(page))]
+    if f.get("search_text"):
+        p.append(("search_text", f["search_text"]))
+    for field, name in (("catalog_ids", "catalog[]"), ("brand_ids", "brand_ids[]"),
+                        ("size_ids", "size_ids[]"), ("status_ids", "status_ids[]")):
+        p += [(name, x) for x in _ids(f.get(field))]
+    for key in ("price_from", "price_to"):
+        if f.get(key) not in (None, ""):
+            p.append((key, str(f[key])))
+    if f.get("price_from") not in (None, "") or f.get("price_to") not in (None, ""):
+        p.append(("currency", "EUR"))
+    p += parse_qsl(f.get("extra_params") or "")
+    return p
+
+
+# kept for the probe/backward compatibility
+filter_params = api_params
+
+# URL params that map onto filter fields or are per-visit noise
+_KNOWN = {"search_text", "catalog[]", "catalog_ids[]", "catalog_ids", "catalog", "brand_ids[]", "brand_ids",
+          "brand_id", "size_ids[]", "size_ids", "status_ids[]", "status_ids", "status[]", "price_from",
+          "price_to", "currency", "order", "page", "per_page", "time", "search_id", "search_session_id",
+          "disabled_personalization"}
+
+
 def parse_catalog_url(url: str) -> dict:
-    """Turn a URL copied from the Vinted website search into filter fields."""
-    u = urlparse(url.strip())
+    """Turn a URL copied from the Vinted website search into filter fields.
+    Params without a dedicated field (e.g. brand_collection_ids[] — a phone model,
+    color_ids[], material_ids[]) are kept in `extra_params` and sent as is."""
+    url = url.strip()
+    if url and "://" not in url:
+        url = "https://" + url
+    u = urlparse(url)
     host = u.netloc.lower()
     domain = DEFAULT_DOMAIN
     if "vinted." in host:
         domain = host.split("vinted.", 1)[1]
-    q = parse_qs(u.query)
+    pairs = parse_qsl(u.query, keep_blank_values=False)
 
     def multi(*names):
         vals = []
-        for n in names:
-            for v in q.get(n, []):
+        for k, v in pairs:
+            if k in names:
                 vals.extend(x for x in v.split(",") if x)
         return ",".join(dict.fromkeys(vals))
 
+    def first(name):
+        return next((v for k, v in pairs if k == name), None)
+
     out = {
         "domain": domain,
-        "search_text": (q.get("search_text") or [""])[0],
+        "search_text": first("search_text") or "",
         "catalog_ids": multi("catalog[]", "catalog_ids[]", "catalog_ids", "catalog"),
         "brand_ids": multi("brand_ids[]", "brand_ids", "brand_id"),
         "size_ids": multi("size_ids[]", "size_ids"),
         "status_ids": multi("status_ids[]", "status_ids", "status[]"),
-        "price_from": _money((q.get("price_from") or [None])[0]),
-        "price_to": _money((q.get("price_to") or [None])[0]),
+        "price_from": _money(first("price_from")),
+        "price_to": _money(first("price_to")),
+        "extra_params": urlencode([(k, v) for k, v in pairs if k not in _KNOWN], safe="[]"),
     }
     # /catalog/1206-mens-jackets style path
     parts = [p for p in u.path.split("/") if p]
@@ -132,26 +242,106 @@ def parse_catalog_url(url: str) -> dict:
     return out
 
 
+# ---------- Next.js RSC ("flight") payload of the catalog page ----------
+
+_NEXT_CHUNK = re.compile(r'self\.__next_f\.push\(\[1,\s*("(?:[^"\\]|\\.)*")\]\)', re.S)
+
+
+def flight_decode(text: str) -> str:
+    """Raw flight payload from either an HTML page or an `RSC: 1` response."""
+    if "self.__next_f.push" not in text:
+        return text
+    out = []
+    for raw in _NEXT_CHUNK.findall(text):
+        try:
+            out.append(json.loads(raw))
+        except json.JSONDecodeError:
+            continue
+    return "".join(out)
+
+
+def _balanced(text: str, start: int) -> str | None:
+    """The JSON array/object starting at text[start], respecting strings and escapes
+    (titles contain quotes and brackets, so a regex would cut them)."""
+    if start >= len(text) or text[start] not in "[{":
+        return None
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return None
+
+
+def flight_values(payload: str, key: str):
+    """Every decodable object/array value of `"key":` in the payload, in order."""
+    needle = f'"{key}":'
+    pos = 0
+    while True:
+        i = payload.find(needle, pos)
+        if i < 0:
+            return
+        j = i + len(needle)
+        while j < len(payload) and payload[j] in " \r\n\t":
+            j += 1
+        raw = _balanced(payload, j)
+        if raw is None:
+            pos = j
+            continue
+        pos = j + len(raw)
+        try:
+            yield json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+
+
+def flight_items(payload: str) -> list[dict]:
+    """Result rows of a catalog page payload ([] if none)."""
+    def is_row(r):
+        return isinstance(r, dict) and ("productItem" in r or ("title" in r and "price" in r))
+    for v in flight_values(payload, "items"):
+        rows = v.get("items") if isinstance(v, dict) else v
+        if isinstance(rows, list) and rows and all(isinstance(r, dict) for r in rows) and any(is_row(r) for r in rows):
+            return [r for r in rows if is_row(r)]
+    return []
+
+
 class VintedClient:
     def __init__(self, domain: str = DEFAULT_DOMAIN, proxy: str | None = None):
+        self.domain = domain
         self.base = f"https://www.vinted.{domain}"
+        self.api_base = f"https://api.vinted.{domain}"
+        self.locale = LOCALES.get(domain, "en-US")
         self.proxy = proxy or os.environ.get("VC_PROXY") or None
+        self.mode = (os.environ.get("VC_MODE") or "auto").lower()  # auto | api | page
+        self.last_mode = None
+        self._api_retry_at = 0.0
         self._client: httpx.AsyncClient | None = None
         self._session_ok = False
+        self._anon_id: str | None = None
+        self._ua = random.choice(USER_AGENTS)
         self._last_req = 0.0
         self._lock = asyncio.Lock()
         self.min_gap = float(os.environ.get("VC_MIN_GAP", "3"))  # seconds between requests per domain
 
+    # ---- session ----
     def _new_client(self):
-        kw = dict(
-            headers={
-                "User-Agent": random.choice(USER_AGENTS),
-                "Accept-Language": "en-US,en;q=0.9",
-                "Accept": "application/json, text/plain, */*",
-            },
-            follow_redirects=True,
-            timeout=25,
-        )
+        kw = dict(headers={"User-Agent": self._ua,
+                           "Accept-Language": f"{self.locale},{self.locale.split('-')[0]};q=0.9,en;q=0.8"},
+                  follow_redirects=True, timeout=30)
         if self.proxy:
             kw["proxy"] = self.proxy
         return httpx.AsyncClient(**kw)
@@ -159,11 +349,23 @@ class VintedClient:
     async def _refresh_session(self):
         if self._client:
             await self._client.aclose()
+        self._ua = random.choice(USER_AGENTS)
         self._client = self._new_client()
-        r = await self._client.get(self.base + "/", headers={"Accept": "text/html"})
+        r = await self._client.get(self.base + "/", headers={
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Upgrade-Insecure-Requests": "1", "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none", "Sec-Fetch-User": "?1"})
         if r.status_code >= 400:
-            raise VintedError(f"Главная страница вернула {r.status_code}")
+            raise VintedError(f"главная страница {self.base} ответила HTTP {r.status_code} "
+                              "(вероятно, защита от ботов; попробуйте позже или через VC_PROXY)")
+        self._anon_id = (r.headers.get("x-anon-id") or self._client.cookies.get("anon_id") or "").strip() or None
         self._session_ok = True
+
+    def _cookie_header(self) -> str:
+        seen = {}
+        for c in self._client.cookies.jar:
+            seen[c.name] = c.value
+        return "; ".join(f"{k}={v}" for k, v in seen.items())
 
     async def _throttle(self):
         wait = self._last_req + self.min_gap + random.uniform(0, 1.5) - time.time()
@@ -171,49 +373,115 @@ class VintedClient:
             await asyncio.sleep(wait)
         self._last_req = time.time()
 
-    async def get_json(self, path: str, params: dict | None = None) -> dict:
-        async with self._lock:
-            last = ""
-            for attempt in range(4):
-                try:
-                    if not self._session_ok:
-                        await self._refresh_session()
-                    await self._throttle()
-                    r = await self._client.get(self.base + path, params=params)
-                except httpx.HTTPError as e:
-                    last = f"сеть: {e!r}"
-                    await asyncio.sleep(3 * (attempt + 1))
-                    continue
-                if r.status_code in (401, 403):
-                    last = f"HTTP {r.status_code} (сессия/антибот)"
-                    self._session_ok = False
-                    await asyncio.sleep(2 * (attempt + 1))
-                    continue
-                if r.status_code == 429:
-                    last = "HTTP 429 (слишком часто)"
-                    await asyncio.sleep(20 * (attempt + 1))
-                    continue
-                if r.status_code >= 400:
-                    raise VintedError(f"HTTP {r.status_code}: {r.text[:200]}")
-                return r.json()
-            raise VintedError(last or "не удалось получить ответ")
+    async def _get(self, url: str, params, headers_fn) -> httpx.Response:
+        """GET with session bootstrap, throttling and retries on 401/403/429/network.
+        Returns the response for any other status; the caller interprets it."""
+        last = ""
+        for attempt in range(4):
+            try:
+                if not self._session_ok:
+                    await self._refresh_session()
+                await self._throttle()
+                r = await self._client.get(url, params=params, headers=headers_fn())
+            except httpx.HTTPError as e:
+                last = f"сеть: {e.__class__.__name__}: {e}"
+                self._session_ok = False
+                await asyncio.sleep(3 * (attempt + 1))
+                continue
+            except VintedError as e:
+                last = str(e)
+                await asyncio.sleep(5 * (attempt + 1))
+                continue
+            if r.status_code in (401, 403):
+                last = f"HTTP {r.status_code} (сессия истекла или защита от ботов)"
+                self._session_ok = False
+                await asyncio.sleep(3 * (attempt + 1))
+                continue
+            if r.status_code == 429:
+                last = "HTTP 429 (слишком частые запросы)"
+                await asyncio.sleep(20 * (attempt + 1))
+                continue
+            return r
+        raise VintedError(last or "не удалось получить ответ")
+
+    # ---- transports ----
+    async def _search_api(self, f: dict, page: int) -> list[dict] | None:
+        """None means "this transport does not work here" (fall back), not "no results"."""
+        def headers():
+            h = {"Accept": "application/json, text/plain, */*", "Origin": self.base, "Referer": self.base + "/",
+                 "Locale": self.locale, "Platform": "web", "X-Next-App": "marketplace-web",
+                 "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-site",
+                 "Cookie": self._cookie_header()}
+            if self._anon_id:
+                h["X-Anon-Id"] = self._anon_id
+            return h
+        r = await self._get(self.api_base + "/svc-catalogue/items", api_params(f, page), headers)
+        if r.status_code != 200:
+            log.info("%s api transport: HTTP %s, switching to catalog page", self.domain, r.status_code)
+            return None
+        try:
+            data = r.json()
+        except ValueError:
+            log.info("%s api transport: response is not JSON, switching to catalog page", self.domain)
+            return None
+        rows = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return None
+        return [x for x in (normalize(i, self.base) for i in rows if isinstance(i, dict)) if x]
+
+    async def _search_page(self, f: dict, page: int) -> list[dict]:
+        def headers():
+            return {"Accept": "text/x-component", "RSC": "1", "Referer": self.base + "/catalog",
+                    "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"}
+        r = await self._get(self.base + "/catalog", page_params(f, page), headers)
+        if r.status_code >= 400:
+            raise VintedError(f"страница каталога: HTTP {r.status_code}")
+        payload = flight_decode(r.text)
+        rows = flight_items(payload)
+        if not rows and "initialCatalogState" not in payload and "catalogItems" not in payload:
+            self._session_ok = False
+            raise VintedError("страница каталога пришла без данных (формат сменился или сработала защита от ботов)")
+        return [x for x in (normalize(i, self.base) for i in rows) if x]
 
     async def search(self, f: dict, page: int = 1, per_page: int = 96) -> list[dict]:
-        data = await self.get_json("/api/v2/catalog/items", filter_params(f, page, per_page))
-        return [normalize(i, self.base) for i in data.get("items", []) if i.get("id")]
+        async with self._lock:
+            use_api = self.mode == "api" or (self.mode == "auto" and not f.get("extra_params")
+                                              and time.time() >= self._api_retry_at)
+            if use_api:
+                try:
+                    res = await self._search_api(f, page)
+                except VintedError as e:
+                    if self.mode == "api":
+                        raise
+                    log.info("%s api transport failed (%s), trying catalog page", self.domain, e)
+                    res = None
+                if res is not None:
+                    self.last_mode = "api"
+                    return res
+                if self.mode == "api":
+                    raise VintedError("api.vinted: эндпоинт svc-catalogue не ответил данными")
+                self._api_retry_at = time.time() + 6 * 3600
+            self.last_mode = "page"
+            return await self._search_page(f, page)
 
     async def item_state(self, vinted_id: int) -> str | None:
-        """Best effort: 'sold' / 'reserved' / 'active' / None if unknown."""
-        try:
-            data = await self.get_json(f"/api/v2/items/{vinted_id}")
-        except VintedError:
+        """Best effort: 'sold' / 'reserved' / 'gone' / 'active', None if unknown."""
+        async with self._lock:
+            try:
+                r = await self._get(f"{self.base}/items/{vinted_id}", None,
+                                    lambda: {"Accept": "text/x-component", "RSC": "1"})
+            except VintedError:
+                return None
+        if r.status_code == 404:
+            return "gone"
+        if r.status_code != 200:
             return None
-        it = data.get("item") or {}
-        if it.get("is_closed") or it.get("is_sold"):
+        t = r.text
+        if re.search(r'"(?:isClosed|is_closed|isSold|is_sold)"\s*:\s*true', t):
             return "sold"
-        if it.get("is_reserved"):
+        if re.search(r'"(?:isReserved|is_reserved)"\s*:\s*true', t):
             return "reserved"
-        return "active" if it else None
+        return "active"
 
     async def close(self):
         if self._client:

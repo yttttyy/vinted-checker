@@ -43,7 +43,7 @@ $$("nav button").forEach((b) =>
 async function loadStatus() {
   try {
     const s = await api("/api/status");
-    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${s.items} объявл. · сделок за 24ч: ${s.deals_24h}${s.running.length ? " · сканирую…" : ""}`;
+    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${Object.keys(s.transport || {}).length ? "доступ: " + Object.values(s.transport).map((m) => (m === "api" ? "API" : "страница каталога")).join("/") + " · " : ""}${s.items} объявл. · сделок за 24ч: ${s.deals_24h}${s.running.length ? " · сканирую…" : ""}`;
   } catch {
     $("#status").innerHTML = `<span class="dot" style="background:var(--bad)"></span>нет связи с сервером`;
   }
@@ -64,7 +64,7 @@ function card(it) {
       <div class="meta">${esc(it.brand || "без бренда")} · ${esc(it.size)} · ${esc(it.status)}</div>
       <div class="prices"><span class="p">${money(it.price)} ${esc(it.currency === "EUR" ? "€" : it.currency)}</span><span class="muted">рынок ${money(it.ref_price, 0)}</span></div>
       <div class="kpis"><span class="${sign(it.profit)}">профит ${it.profit != null ? (it.profit >= 0 ? "+" : "") + money(it.profit) : "—"}</span><span>ROI ${pct(it.roi)}</span></div>
-      <div class="meta">${esc(it.filter_name)} · ${ago(it.first_seen)}${it.state && it.state !== "active" ? ` · <b class="warn">${it.state === "sold" ? "продано" : "резерв"}</b>` : ""}</div>
+      <div class="meta">${esc(it.filter_name)} · ${ago(it.first_seen)}${it.state && it.state !== "active" ? ` · <b class="warn">${{ sold: "продано", reserved: "резерв", gone: "снято" }[it.state] || it.state}</b>` : ""}</div>
     </div></div>`;
 }
 async function loadFeed(append = false) {
@@ -175,6 +175,7 @@ async function loadFilters() {
       (f.price_from || f.price_to) && `${f.price_from ?? 0}–${f.price_to ?? "∞"} €`,
       f.status_ids && f.status_ids.split(",").map((s) => META.statuses[s] || s).join("/"),
       f.exclude_words && `−${esc(f.exclude_words)}`,
+      f.extra_params && `+ ${esc(f.extra_params)}`,
     ].filter(Boolean).join(" · ");
     return `<tr>
       <td><b>${esc(f.name)}</b><br><span class="muted">vinted.${esc(f.domain)} ${f.enabled ? "" : "· <span class='warn'>выключен</span>"}</span></td>
@@ -215,7 +216,7 @@ function openFilter(f) {
   $("#filter-dlg-title").textContent = f?.id ? "Редактировать фильтр" : "Новый фильтр";
   $("#filter-form").reset();
   $("#f-url").value = "";
-  fillForm({ ...DEFAULTS, name: "", search_text: "", catalog_ids: "", brand_ids: "", size_ids: "", status_ids: "", price_from: "", price_to: "", include_words: "", exclude_words: "", ...(f || {}) });
+  fillForm({ ...DEFAULTS, name: "", search_text: "", catalog_ids: "", brand_ids: "", size_ids: "", status_ids: "", price_from: "", price_to: "", include_words: "", exclude_words: "", extra_params: "", ...(f || {}) });
   $("#filter-dlg").showModal();
 }
 $("#new-filter").onclick = () => openFilter(null);
@@ -240,7 +241,7 @@ $("#filter-form").addEventListener("submit", async (e) => {
     brand_ids: g("brand_ids"), size_ids: g("size_ids"),
     status_ids: $$("#f-statuses .chip.on").map((c) => c.dataset.v).join(","),
     price_from: num(g("price_from")), price_to: num(g("price_to")),
-    include_words: g("include_words"), exclude_words: g("exclude_words"),
+    include_words: g("include_words"), exclude_words: g("exclude_words"), extra_params: g("extra_params").trim(),
     interval_sec: Math.max(30, Number(g("interval_sec")) || 120),
     min_profit: Number(g("min_profit")) || 0, min_discount: (Number(g("min_discount_pct")) || 0) / 100,
     shipping_cost: Number(g("shipping_cost")) || 0, resale_discount: (Number(g("resale_discount_pct")) || 0) / 100,

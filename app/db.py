@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS filters (
     price_to REAL,
     include_words TEXT DEFAULT '',
     exclude_words TEXT DEFAULT '',
+    extra_params TEXT DEFAULT '',
     interval_sec INTEGER DEFAULT 120,
     min_profit REAL DEFAULT 5,
     min_discount REAL DEFAULT 0.25,
@@ -75,6 +76,10 @@ def conn() -> sqlite3.Connection:
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
+        # migrations for databases created by older versions
+        cols = {r[1] for r in _conn.execute("PRAGMA table_info(filters)")}
+        if "extra_params" not in cols:
+            _conn.execute("ALTER TABLE filters ADD COLUMN extra_params TEXT DEFAULT ''")
         _conn.commit()
     return _conn
 

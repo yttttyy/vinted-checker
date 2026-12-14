@@ -47,6 +47,7 @@ class FilterIn(BaseModel):
     price_to: Optional[float] = None
     include_words: str = ""
     exclude_words: str = ""
+    extra_params: str = ""
     interval_sec: int = 120
     min_profit: float = 5
     min_discount: float = 0.25
@@ -255,6 +256,9 @@ async def test_tg():
 
 @app.get("/api/status")
 def status():
+    from .vinted import _clients
+    modes = {k: getattr(c, "last_mode", None) for k, c in _clients.items() if getattr(c, "last_mode", None)}
     return {**scanner.status, "running": sorted(scanner._running), "demo": os.environ.get("VC_DEMO") == "1",
+            "transport": modes,
             "items": db.one("SELECT COUNT(*) n FROM items")["n"],
             "deals_24h": db.one("SELECT COUNT(*) n FROM items WHERE is_deal=1 AND first_seen>=?", (db.now() - 86400,))["n"]}
