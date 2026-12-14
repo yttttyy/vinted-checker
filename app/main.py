@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import analyzer, db, notify, scanner
-from .vinted import DOMAINS, STATUSES, get_client, parse_catalog_url
+from .vinted import DEFAULT_DOMAIN, DOMAINS, STATUSES, get_client, parse_catalog_url
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -37,7 +37,7 @@ def index():
 
 class FilterIn(BaseModel):
     name: str
-    domain: str = "fr"
+    domain: str = DEFAULT_DOMAIN
     search_text: str = ""
     catalog_ids: str = ""
     brand_ids: str = ""
@@ -63,7 +63,7 @@ FIELDS = list(FilterIn.model_fields)
 
 @app.get("/api/meta")
 def meta():
-    return {"domains": DOMAINS, "statuses": STATUSES, "demo": os.environ.get("VC_DEMO") == "1"}
+    return {"domains": DOMAINS, "default_domain": DEFAULT_DOMAIN, "statuses": STATUSES, "demo": os.environ.get("VC_DEMO") == "1"}
 
 
 @app.get("/api/filters")
@@ -202,7 +202,7 @@ async def probe(p: ProbeIn):
     f = p.filter.model_dump() if p.filter else {}
     if p.url:
         f.update({k: v for k, v in parse_catalog_url(p.url).items() if v not in (None, "")})
-    f.setdefault("domain", "fr")
+    f.setdefault("domain", DEFAULT_DOMAIN)
     f["id"] = "probe"
     client = get_client(f["domain"])
     items = []

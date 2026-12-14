@@ -13,7 +13,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS filters (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    domain TEXT NOT NULL DEFAULT 'fr',
+    domain TEXT NOT NULL DEFAULT 'lt',
     search_text TEXT DEFAULT '',
     catalog_ids TEXT DEFAULT '',
     brand_ids TEXT DEFAULT '',

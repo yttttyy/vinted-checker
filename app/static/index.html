@@ -60,7 +60,7 @@
   <section id="tab-probe" class="tab">
     <p class="muted">Разовый анализ рынка без сохранения: вставьте ссылку на поиск Vinted (как в адресной строке браузера) — получите распределение цен, медианы по брендам и самые дешёвые относительно рынка объявления.</p>
     <div class="toolbar">
-      <input id="probe-url" class="grow" placeholder="https://www.vinted.fr/catalog?search_text=carhartt&catalog[]=1206&price_to=60">
+      <input id="probe-url" class="grow" placeholder="https://www.vinted.lt/catalog?search_text=iphone%2013&price_from=150&price_to=400">
       <select id="probe-pages"><option value="1">1 стр.</option><option value="2" selected>2 стр.</option><option value="3">3 стр.</option><option value="5">5 стр.</option></select>
       <button id="probe-go" class="primary">Анализ</button>
       <button id="probe-save" class="ghost">Сохранить как фильтр</button>
@@ -97,7 +97,7 @@
 <dialog id="filter-dlg">
   <form method="dialog" class="form" id="filter-form">
     <h3 id="filter-dlg-title">Фильтр</h3>
-    <label class="full">Вставить ссылку с Vinted (заполнит поля)<div class="row"><input id="f-url" placeholder="https://www.vinted.fr/catalog?..."><button type="button" id="f-parse" class="ghost">Разобрать</button></div></label>
+    <label class="full">Вставить ссылку с Vinted (заполнит поля)<div class="row"><input id="f-url" placeholder="https://www.vinted.lt/catalog?..."><button type="button" id="f-parse" class="ghost">Разобрать</button></div></label>
     <div class="cols">
       <label>Название<input name="name" required></label>
       <label>Домен<select name="domain"></select></label>
@@ -107,8 +107,8 @@
       <label>ID размеров<input name="size_ids"></label>
       <label>Состояние<div id="f-statuses" class="chips"></div><input type="hidden" name="status_ids"></label>
       <label>Цена от / до<div class="row"><input name="price_from" type="number" step="0.01"><input name="price_to" type="number" step="0.01"></div></label>
-      <label>Слова в названии (любое из, через ,)<input name="include_words"></label>
-      <label>Стоп-слова (через ,)<input name="exclude_words" placeholder="фейк, копия, replica, дефект"></label>
+      <label>Слова в названии (любое из, через ,)<input name="include_words" placeholder="13"></label>
+      <label>Стоп-слова (через ,; в кавычках — только целое слово)<input name="exclude_words" placeholder='"pro", "max", dalims, neveik, на запчасти'></label>
     </div>
     <h4>Анализ и сделки</h4>
     <div class="cols three">

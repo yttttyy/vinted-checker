@@ -30,7 +30,10 @@ STATUSES = {
     "4": "Удовлетворительное",
 }
 
-DOMAINS = ["fr", "de", "pl", "it", "es", "nl", "be", "at", "lt", "cz", "sk", "pt", "lu", "co.uk", "com", "se", "dk", "fi", "ro", "hu", "hr", "gr", "ie"]
+# Default country site; override with VC_DOMAIN=fr / de / pl ...
+DEFAULT_DOMAIN = os.environ.get("VC_DOMAIN", "lt")
+
+DOMAINS = ["lt", "lv", "ee", "pl", "de", "fr", "it", "es", "nl", "be", "at", "cz", "sk", "pt", "lu", "co.uk", "com", "se", "dk", "fi", "ro", "hu", "hr", "gr", "ie"]
 
 
 class VintedError(Exception):
@@ -98,7 +101,7 @@ def parse_catalog_url(url: str) -> dict:
     """Turn a URL copied from the Vinted website search into filter fields."""
     u = urlparse(url.strip())
     host = u.netloc.lower()
-    domain = "fr"
+    domain = DEFAULT_DOMAIN
     if "vinted." in host:
         domain = host.split("vinted.", 1)[1]
     q = parse_qs(u.query)
@@ -130,7 +133,7 @@ def parse_catalog_url(url: str) -> dict:
 
 
 class VintedClient:
-    def __init__(self, domain: str = "fr", proxy: str | None = None):
+    def __init__(self, domain: str = DEFAULT_DOMAIN, proxy: str | None = None):
         self.base = f"https://www.vinted.{domain}"
         self.proxy = proxy or os.environ.get("VC_PROXY") or None
         self._client: httpx.AsyncClient | None = None

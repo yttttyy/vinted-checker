@@ -11,6 +11,7 @@ Economics of a flip on Vinted:
   expected sale = reference * (1 - resale_discount)   (sell a bit under market to sell fast)
   profit        = expected sale - buy cost           (sellers pay no commission on Vinted)
 """
+import re
 import statistics
 from collections import defaultdict
 
@@ -131,15 +132,28 @@ def evaluate(item: dict, market: Market) -> dict:
     return out
 
 
+def _word_matchers(spec: str):
+    """Comma-separated words. Plain word = substring ("разбит" matches "разбитый");
+    word in quotes = whole word only ("pro" matches "iPhone 13 Pro", not "protection")."""
+    out = []
+    for raw in (spec or "").split(","):
+        w = raw.strip().lower()
+        if len(w) >= 2 and w[0] == w[-1] and w[0] in "\"'«»" or (w[:1] == "«" and w[-1:] == "»"):
+            w = w[1:-1].strip()
+            if w:
+                rx = re.compile(r"(?<!\w)" + re.escape(w) + r"(?!\w)")
+                out.append(rx.search)
+        elif w:
+            out.append(lambda t, w=w: w in t)
+    return out
+
+
 def passes_words(title: str, include: str, exclude: str) -> bool:
     t = (title or "").lower()
-    inc = [w.strip().lower() for w in (include or "").split(",") if w.strip()]
-    exc = [w.strip().lower() for w in (exclude or "").split(",") if w.strip()]
-    if inc and not any(w in t for w in inc):
+    inc = _word_matchers(include)
+    if inc and not any(m(t) for m in inc):
         return False
-    if any(w in t for w in exc):
-        return False
-    return True
+    return not any(m(t) for m in _word_matchers(exclude))
 
 
 # ---------- analytics for the UI ----------

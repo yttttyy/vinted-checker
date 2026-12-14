@@ -5,7 +5,7 @@ import random
 import time
 
 from . import analyzer, db, notify
-from .vinted import get_client
+from .vinted import DEFAULT_DOMAIN, get_client
 
 log = logging.getLogger("scanner")
 
@@ -26,7 +26,7 @@ async def scan_filter(f: dict) -> dict:
     fetched = new = deals = 0
     err = None
     try:
-        client = get_client(f.get("domain") or "fr")
+        client = get_client(f.get("domain") or DEFAULT_DOMAIN)
         items = await client.search(f)
         fetched = len(items)
         items = [i for i in items if i.get("price") and

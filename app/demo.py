@@ -12,7 +12,7 @@ SIZES = ["XS", "S", "M", "L", "XL", "XXL"]
 
 
 class DemoClient:
-    def __init__(self, domain="fr"):
+    def __init__(self, domain="lt"):
         self.base = f"https://www.vinted.{domain}"
         self._next_id = int(time.time() * 10) % 10**9 * 10
         self._seeded = set()

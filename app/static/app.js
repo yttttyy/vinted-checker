@@ -196,7 +196,7 @@ $("#filters-table").addEventListener("click", async (e) => {
   if (b.dataset.act === "scan") { b.disabled = true; b.textContent = "…"; try { await api(`/api/filters/${f.id}/scan`, { method: "POST" }); } finally { loadFilters(); loadFeed(); } }
 });
 
-const DEFAULTS = { domain: "fr", interval_sec: 120, min_profit: 5, min_discount: 0.25, shipping_cost: 3.5, resale_discount: 0.05, min_samples: 10, window_days: 14, enabled: true, notify: true };
+const DEFAULTS = { domain: "lt", interval_sec: 120, min_profit: 5, min_discount: 0.25, shipping_cost: 3.5, resale_discount: 0.05, min_samples: 10, window_days: 14, enabled: true, notify: true };
 let editingId = null;
 function fillForm(f) {
   const form = $("#filter-form");
@@ -350,6 +350,7 @@ $("#s-test").onclick = async () => {
 /* ---------------- init ---------------- */
 (async function init() {
   META = await api("/api/meta");
+  DEFAULTS.domain = META.default_domain || "lt";
   $("select[name=domain]").innerHTML = META.domains.map((d) => `<option>${d}</option>`).join("");
   $("#f-statuses").innerHTML = Object.entries(META.statuses).map(([k, v]) => `<span class="chip" data-v="${k}">${v}</span>`).join("");
   await loadFilters();
