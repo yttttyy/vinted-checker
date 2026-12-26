@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import os
-import re
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -161,9 +160,7 @@ async def create_monitor(m: MonitorIn):
     p = await resolve_url(m.url)
     if not has_search(p):
         raise HTTPException(400, p.get("note") or "В ссылке нет параметров поиска")
-    slug = re.search(r"/catalog/\d+-([^/?#]+)", m.url)
-    name = (p.get("name_hint") or p.get("search_text") or (slug.group(1).replace("-", " ") if slug else "")
-            or "Категория " + (p.get("catalog_ids") or "без названия"))
+    name = p.get("name_hint") or p.get("search_text") or "Категория " + (p.get("catalog_ids") or "без названия")
     show_from, show_to = p.pop("price_from", None), p.pop("price_to", None)
     fields = {k: v for k, v in p.items() if k in FIELDS and v is not None}
     row = await create_filter(FilterIn(**{**fields, "name": name, "notify": False}))

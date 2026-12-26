@@ -234,12 +234,16 @@ def parse_catalog_url(url: str) -> dict:
         "price_to": _money(first("price_to")),
         "extra_params": urlencode([(k, v) for k, v in pairs if k not in _KNOWN], safe="[]"),
     }
-    # /catalog/1206-mens-jackets style path
-    parts = [p for p in u.path.split("/") if p]
-    if not out["catalog_ids"] and len(parts) >= 2 and parts[0] == "catalog":
-        cid = parts[1].split("-")[0]
-        if cid.isdigit():
-            out["catalog_ids"] = cid
+    # filters inside the path: /catalog/3678-headphones, /brand/113926-sony,
+    # /catalog/3678-headphones/brand/113926-sony
+    names = {}
+    for kind, vid, slug in re.findall(r"/(catalog|brand)/(\d+)(?:-([^/]*))?", u.path):
+        field = f"{kind}_ids"
+        out[field] = ",".join(dict.fromkeys(_ids(out[field]) + [vid]))
+        names[kind] = slug.replace("-", " ").strip()
+    title = [names.get("brand", "").title(), names.get("catalog", ""), out["search_text"]]
+    if any(names.values()):
+        out["name_hint"] = " · ".join(x for x in title if x)
     return out
 
 
