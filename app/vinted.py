@@ -122,7 +122,8 @@ def normalize(it: dict, base: str) -> dict | None:
         status = parts[-1]
     if not size and len(parts) > 1:
         size = parts[0]
-    if not brand and first_line:
+    # without a brand Vinted puts the title there
+    if not brand and first_line and first_line != (it.get("title") or "").strip():
         brand = first_line  # Vinted-normalised brand (+ model for electronics)
 
     user = it.get("user") if isinstance(it.get("user"), dict) else {}
