@@ -9,11 +9,11 @@
 <body class="simple">
 <header>
   <div class="brand">VINTED<span>checker</span></div>
-  <nav class="adv">
+  <nav>
     <button data-tab="feed" class="active">Лента</button>
-    <button data-tab="filters">Фильтры</button>
-    <button data-tab="analytics">Аналитика</button>
-    <button data-tab="probe">Разведка рынка</button>
+    <button data-tab="filters" class="adv">Фильтры</button>
+    <button data-tab="analytics" class="adv">Аналитика</button>
+    <button data-tab="probe" class="adv">Разведка рынка</button>
     <button data-tab="settings">Настройки</button>
   </nav>
   <div id="status" class="status"></div>
@@ -28,11 +28,13 @@
       <button id="mon-add" class="primary">Мониторить</button>
     </form>
     <p id="mon-note" class="note" role="status"></p>
+    <p id="ai-note" class="note" role="status"></p>
     <div id="monitors" class="monitors"></div>
     <div class="toolbar">
       <select id="feed-filter" aria-label="Чьи объявления показать"><option value="">Все мониторинги</option></select>
       <label class="chk adv"><input type="checkbox" id="feed-deals" checked> только сделки</label>
       <label class="chk"><input type="checkbox" id="feed-starred"> избранное</label>
+      <label class="chk"><input type="checkbox" id="feed-ai"> отобрал ИИ</label>
       <label class="adv">score ≥ <input type="number" id="feed-score" value="0" min="0" max="100" class="num"></label>
       <select id="feed-sort">
         <option value="new">сначала новые</option><option value="price">сначала дешёвые</option>
@@ -77,14 +79,21 @@
   <!-- SETTINGS -->
   <section id="tab-settings" class="tab">
     <div class="card form narrow">
-      <h3>Telegram-уведомления</h3>
-      <p class="muted">Создайте бота у @BotFather, напишите ему что-нибудь и укажите свой chat id (можно узнать у @userinfobot).</p>
+      <h3>Telegram</h3>
+      <p class="muted">1. Создайте бота у @BotFather и вставьте его токен. 2. Напишите боту что-нибудь (или добавьте его в группу и напишите там). 3. Нажмите «Найти чат».</p>
       <label>Bot token<input id="s-token" type="password"></label>
-      <label>Chat ID<input id="s-chat"></label>
-      <label>Мин. score для уведомления<input id="s-minscore" type="number" min="0" max="100"></label>
+      <label>Chat ID<div class="row"><input id="s-chat"><button type="button" id="s-find" class="ghost">Найти чат</button></div></label>
+      <label class="adv">Мин. score для уведомления о сделке<input id="s-minscore" type="number" min="0" max="100"></label>
       <div class="row"><button id="s-save" class="primary">Сохранить</button><button id="s-test" class="ghost">Тест</button><span id="s-msg" class="muted"></span></div>
     </div>
-    <div class="card narrow">
+    <div class="card form narrow">
+      <h3>ИИ (Google Antigravity)</h3>
+      <p class="muted">Запросы идут через команду <span class="mono">agy</span> на этом компьютере и вашу квоту Antigravity. Что искать, задаётся кнопкой «ИИ» у мониторинга.</p>
+      <label>Модель (пусто — модель по умолчанию; список: agy models)<input id="s-aimodel"></label>
+      <label>Не больше объявлений в сутки<input id="s-aidaily" type="number" min="1"></label>
+      <div class="row"><button id="s-aisave" class="primary">Сохранить</button><button id="s-aitest" class="ghost">Проверить ИИ</button><span id="s-aimsg" class="muted" role="status"></span></div>
+    </div>
+    <div class="card narrow adv">
       <h3>Как считается выгода</h3>
       <ul class="explain">
         <li><b>Рыночная цена</b> — медиана цен (без выбросов по IQR) объявлений, собранных этим же фильтром за окно анализа. Ищется самая узкая группа с достаточной выборкой: бренд + состояние → бренд → весь фильтр.</li>
@@ -130,6 +139,17 @@
       <label class="chk"><input type="checkbox" name="notify"> уведомлять в Telegram</label>
     </div>
     <div class="row end"><button value="cancel" formnovalidate class="ghost">Отмена</button><button id="f-submit" value="ok" class="primary">Сохранить</button></div>
+  </form>
+</dialog>
+
+<!-- AI request of a monitor -->
+<dialog id="ai-dlg">
+  <form method="dialog" class="form">
+    <h3>Что искать: <span id="ai-name"></span></h3>
+    <label>Опишите своими словами. ИИ посмотрит название и обложку каждой новой вещи, подходящее придёт в Telegram.
+      <textarea id="ai-text" rows="7" maxlength="4000" placeholder="Старая советская техническая литература на русском языке: электротехника, электрические машины, электроснабжение, автоматика. Учебники и справочники, обложки обычно простые, минималистичные. Художественные, детские и современные книги не нужны."></textarea></label>
+    <p class="muted">Пустое поле выключает ИИ для этого мониторинга.</p>
+    <div class="row end"><button value="cancel" class="ghost">Отмена</button><button value="ok" class="primary">Сохранить</button></div>
   </form>
 </dialog>
 

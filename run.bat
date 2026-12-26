@@ -20,12 +20,8 @@ if not exist ".venv\Scripts\python.exe" (
   %PY% -m venv .venv
   if errorlevel 1 goto :fail
 )
-if not exist ".venv\.installed" (
-  echo Устанавливаю зависимости, это нужно только один раз...
-  ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
-  if errorlevel 1 goto :fail
-  echo ok> ".venv\.installed"
-)
+".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt
+if errorlevel 1 goto :fail
 
 rem ---- demo mode uses its own database so fake listings never mix with real ones ----
 if /i "%~1"=="demo" (

@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS filters (
     extra_params TEXT DEFAULT '',
     show_from REAL,  -- price limits applied to the feed only, everything is still collected
     show_to REAL,
+    ai_prompt TEXT DEFAULT '',
     interval_sec INTEGER DEFAULT 120,
     min_profit REAL DEFAULT 5,
     min_discount REAL DEFAULT 0.25,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS items (
     score REAL, is_deal INTEGER DEFAULT 0, notified INTEGER DEFAULT 0,
     starred INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0,
     state TEXT DEFAULT 'active',
+    ai_match TEXT, ai_reason TEXT, ai_ts REAL, ai_sent INTEGER DEFAULT 0,
     UNIQUE(filter_id, vinted_id)
 );
 CREATE INDEX IF NOT EXISTS ix_items_filter_seen ON items(filter_id, first_seen);
@@ -85,6 +87,12 @@ def conn() -> sqlite3.Connection:
         for col in ("show_from", "show_to"):
             if col not in cols:
                 _conn.execute(f"ALTER TABLE filters ADD COLUMN {col} REAL")
+        if "ai_prompt" not in cols:
+            _conn.execute("ALTER TABLE filters ADD COLUMN ai_prompt TEXT DEFAULT ''")
+        icols = {r[1] for r in _conn.execute("PRAGMA table_info(items)")}
+        for col, typ in (("ai_match", "TEXT"), ("ai_reason", "TEXT"), ("ai_ts", "REAL"), ("ai_sent", "INTEGER DEFAULT 0")):
+            if col not in icols:
+                _conn.execute(f"ALTER TABLE items ADD COLUMN {col} {typ}")
         _conn.commit()
     return _conn
 

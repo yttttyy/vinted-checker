@@ -9,19 +9,21 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import analyzer, db, notify, scanner
+from . import ai, analyzer, db, notify, scanner
 from .vinted import DEFAULT_DOMAIN, DOMAINS, STATUSES, VintedError, get_client, has_search, item_ref, parse_catalog_url
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs full URLs, including the bot token
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 
 @asynccontextmanager
 async def lifespan(app):
     db.conn()
-    task = asyncio.create_task(scanner.loop())
+    tasks = [asyncio.create_task(scanner.loop()), asyncio.create_task(ai.loop())]
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
 
 
 app = FastAPI(title="Vinted Checker", lifespan=lifespan)
@@ -74,7 +76,12 @@ def list_filters():
     for r in rows:
         c = db.one("SELECT COUNT(*) n, SUM(is_deal) d FROM items WHERE filter_id=? AND first_seen>=?", (r["id"], since))
         r["items_24h"], r["deals_24h"] = c["n"] or 0, c["d"] or 0
-        r["total_items"] = db.one("SELECT COUNT(*) n FROM items WHERE filter_id=?", (r["id"],))["n"]
+        c = db.one("SELECT COUNT(*) n, COUNT(ai_match) checked, SUM(ai_match='yes') yes, SUM(ai_match='maybe') maybe "
+                   "FROM items WHERE filter_id=?", (r["id"],))
+        r["total_items"], r["ai_checked"] = c["n"], c["checked"]
+        r["ai_yes"], r["ai_maybe"] = c["yes"] or 0, c["maybe"] or 0
+        r["ai_queue"] = db.one("SELECT COUNT(*) n " + ai.QUEUE + "AND i.filter_id=?",
+                               (db.now() - ai.MAX_AGE, r["id"]))["n"] if r["ai_prompt"] else 0
     return rows
 
 
@@ -151,6 +158,7 @@ class MonitorPatch(BaseModel):
     show_from: Optional[float] = None
     show_to: Optional[float] = None
     enabled: Optional[bool] = None
+    ai_prompt: Optional[str] = None
 
 
 @app.post("/api/monitors")
@@ -175,8 +183,13 @@ def patch_monitor(fid: int, m: MonitorPatch):
         d.pop("name", None)
     if d.get("enabled", 0) is None:
         d.pop("enabled")
-    if not db.one("SELECT id FROM filters WHERE id=?", (fid,)):
+    old = db.one("SELECT * FROM filters WHERE id=?", (fid,))
+    if not old:
         raise HTTPException(404)
+    if "ai_prompt" in d:
+        d["ai_prompt"] = (d["ai_prompt"] or "").strip()[:4000]
+        if d["ai_prompt"] and d["ai_prompt"] != old["ai_prompt"]:  # new request: judge again
+            db.execute("UPDATE items SET ai_match=NULL, ai_reason=NULL WHERE filter_id=? AND ai_sent=0", (fid,))
     if d:
         db.execute("UPDATE filters SET %s WHERE id=?" % ",".join(f"{k}=?" for k in d), (*d.values(), fid))
     return db.one("SELECT * FROM filters WHERE id=?", (fid,))
@@ -189,7 +202,7 @@ SORTS = {"new": "i.first_seen DESC, i.id ASC", "score": "i.score DESC", "profit"
 
 
 @app.get("/api/items")
-def list_items(filter_id: Optional[int] = None, deals_only: bool = False, starred: bool = False,
+def list_items(filter_id: Optional[int] = None, deals_only: bool = False, starred: bool = False, ai_only: bool = False,
                min_score: float = 0, q: str = "", sort: str = "new", hours: float = 0,
                limit: int = 60, offset: int = 0):
     where, args = ["i.hidden=0", "(f.show_from IS NULL OR i.price>=f.show_from)",
@@ -200,6 +213,8 @@ def list_items(filter_id: Optional[int] = None, deals_only: bool = False, starre
         where.append("i.is_deal=1")
     if starred:
         where.append("i.starred=1")
+    if ai_only:
+        where.append("i.ai_match IN ('yes','maybe')")
     if min_score:
         where.append("i.score>=?"); args.append(min_score)
     if q:
@@ -299,7 +314,7 @@ async def probe(p: ProbeIn):
 
 # ---------------- settings ----------------
 
-SETTING_KEYS = ["tg_token", "tg_chat_id", "tg_min_score"]
+SETTING_KEYS = ["tg_token", "tg_chat_id", "tg_min_score", "ai_model", "ai_daily"]
 
 
 @app.get("/api/settings")
@@ -321,11 +336,35 @@ async def test_tg():
     return {"ok": ok}
 
 
+@app.post("/api/settings/find-chat")
+async def find_chat():
+    token = db.get_setting("tg_token")
+    if not token:
+        raise HTTPException(400, "Сначала вставьте токен бота")
+    try:
+        found = await notify.find_chat(token)
+    except Exception as e:  # noqa: BLE001 — never echo the URL, it contains the token
+        raise HTTPException(502, str(e) if isinstance(e, ValueError) else "Нет связи с Telegram")
+    if not found:
+        raise HTTPException(404, "Бот пока не видит сообщений: напишите ему что-нибудь и нажмите ещё раз")
+    db.set_setting("tg_chat_id", found[0])
+    return {"chat_id": found[0], "name": found[1]}
+
+
+@app.post("/api/settings/test-ai")
+async def test_ai():
+    try:
+        return {"answer": await ai.test()}
+    except ai.AIError as e:
+        raise HTTPException(502, str(e))
+
+
 @app.get("/api/status")
 def status():
     from .vinted import _clients
     modes = {k: getattr(c, "last_mode", None) for k, c in _clients.items() if getattr(c, "last_mode", None)}
     return {**scanner.status, "running": sorted(scanner._running), "demo": os.environ.get("VC_DEMO") == "1",
             "transport": modes,
+            "ai": {"error": ai.status["error"], "busy": ai.status["busy"], "today": ai.checked_today(), "limit": ai.daily_limit()},
             "items": db.one("SELECT COUNT(*) n FROM items")["n"],
             "deals_24h": db.one("SELECT COUNT(*) n FROM items WHERE is_deal=1 AND first_seen>=?", (db.now() - 86400,))["n"]}

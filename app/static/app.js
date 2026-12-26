@@ -44,7 +44,7 @@ applyMode(localStorage.getItem("mode") === "advanced");
 $("#mode").addEventListener("change", (e) => {
   localStorage.setItem("mode", e.target.checked ? "advanced" : "simple");
   applyMode(e.target.checked);
-  if (simple()) $('nav button[data-tab="feed"]').click();
+  if (simple() && $("nav button.active").classList.contains("adv")) $('nav button[data-tab="feed"]').click();
   loadStatus();
   loadFeed();
 });
@@ -65,7 +65,8 @@ $$("nav button").forEach((b) =>
 async function loadStatus() {
   try {
     const s = await api("/api/status");
-    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${Object.keys(s.transport || {}).length ? "доступ: " + Object.values(s.transport).map((m) => (m === "api" ? "API" : "страница каталога")).join("/") + " · " : ""}${s.items} объявл.${simple() ? "" : ` · сделок за 24ч: ${s.deals_24h}`}${s.running.length ? " · сканирую…" : ""}`;
+    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${Object.keys(s.transport || {}).length ? "доступ: " + Object.values(s.transport).map((m) => (m === "api" ? "API" : "страница каталога")).join("/") + " · " : ""}${s.items} объявл.${simple() ? "" : ` · сделок за 24ч: ${s.deals_24h}`}${s.running.length ? " · сканирую…" : ""}${s.ai.today ? ` · ИИ за сутки: ${s.ai.today}/${s.ai.limit}` : ""}`;
+    $("#ai-note").textContent = !FILTERS.some((f) => f.ai_prompt) ? "" : s.ai.error ? `ИИ остановился, повтор через 10 минут. ${s.ai.error}` : s.ai.today >= s.ai.limit ? "Суточный лимит ИИ исчерпан. Его можно поднять в настройках." : "";
   } catch {
     $("#status").innerHTML = `<span class="dot" style="background:var(--bad)"></span>нет связи с сервером`;
   }
@@ -84,6 +85,7 @@ function card(it) {
     <div class="body">
       <div class="title" title="${esc(it.title)}">${esc(it.title)}</div>
       <div class="meta">${esc(it.brand || "без бренда")} · ${esc(it.size)} · ${esc(it.status)}</div>
+      ${["yes", "maybe"].includes(it.ai_match) ? `<div class="ai ${it.ai_match}">${it.ai_match === "yes" ? "✓" : "?"} ${esc(it.ai_reason)}</div>` : ""}
       <div class="prices"><span class="p">${money(it.price)} ${esc(it.currency === "EUR" ? "€" : it.currency)}</span><span class="muted adv">рынок ${money(it.ref_price, 0)}</span></div>
       <div class="kpis adv"><span class="${sign(it.profit)}">профит ${it.profit != null ? (it.profit >= 0 ? "+" : "") + money(it.profit) : "—"}</span><span>ROI ${pct(it.roi)}</span></div>
       <div class="meta">${esc(it.filter_name)} · ${ago(it.first_seen)}${it.state && it.state !== "active" ? ` · <b class="warn">${{ sold: "продано", reserved: "резерв", gone: "снято" }[it.state] || it.state}</b>` : ""}</div>
@@ -94,6 +96,7 @@ async function loadFeed(append = false) {
   const p = new URLSearchParams({
     deals_only: !simple() && $("#feed-deals").checked,
     starred: $("#feed-starred").checked,
+    ai_only: $("#feed-ai").checked,
     min_score: simple() ? 0 : $("#feed-score").value || 0,
     sort: $("#feed-sort").value,
     q: $("#feed-q").value,
@@ -109,7 +112,7 @@ async function loadFeed(append = false) {
   $("#feed-count").textContent = `${r.total} шт.`;
   $("#feed-more").style.display = feedOffset < r.total ? "" : "none";
 }
-["#feed-filter", "#feed-deals", "#feed-starred", "#feed-score", "#feed-sort"].forEach((s) => $(s).addEventListener("change", () => loadFeed()));
+["#feed-filter", "#feed-deals", "#feed-starred", "#feed-ai", "#feed-score", "#feed-sort"].forEach((s) => $(s).addEventListener("change", () => loadFeed()));
 let qTimer;
 $("#feed-q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => loadFeed(), 300); });
 $("#feed-more").addEventListener("click", () => loadFeed(true));
@@ -189,7 +192,8 @@ function renderMonitors() {
     <input type="checkbox" data-k="enabled" ${f.enabled ? "checked" : ""} title="Включить или поставить на паузу" aria-label="Мониторинг включён">
     <input class="name" data-k="name" value="${esc(f.name)}" title="Нажмите, чтобы переименовать" aria-label="Название">
     <span class="limits">от <input type="number" min="0" step="any" data-k="show_from" value="${f.show_from ?? ""}" aria-label="Цена от"> до <input type="number" min="0" step="any" data-k="show_to" value="${f.show_to ?? ""}" aria-label="Цена до"> €</span>
-    <span class="info">${!f.enabled ? "на паузе" : f.last_run ? `проверено ${ago(f.last_run)}` : "первая проверка…"} · собрано ${f.total_items}</span>
+    <span class="info">${!f.enabled ? "на паузе" : f.last_run ? `проверено ${ago(f.last_run)}` : "первая проверка…"} · собрано ${f.total_items}${f.ai_prompt ? `<br>ИИ: проверено ${f.ai_checked}, подошло ${f.ai_yes}, возможно ${f.ai_maybe}${f.ai_queue ? `, в очереди ${f.ai_queue}` : ""}` : ""}</span>
+    <button class="small ${f.ai_prompt ? "on" : "ghost"}" data-ai title="Отбор с помощью ИИ">ИИ</button>
     <button class="small ghost" data-del title="Удалить" aria-label="Удалить">✕</button>
     ${f.last_error ? `<div class="err">${esc(f.last_error)}</div>` : ""}
   </div>`).join("");
@@ -212,12 +216,30 @@ $("#monitors").addEventListener("input", (e) => {
   monTimers.set(i, setTimeout(() => { monTimers.delete(i); patchMonitor(i); }, i.type === "checkbox" ? 0 : 500));
 });
 $("#monitors").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-ai]")) return openAI(FILTERS.find((x) => x.id == e.target.closest(".mon").dataset.id));
   if (!e.target.closest("[data-del]")) return;
   const f = FILTERS.find((x) => x.id == e.target.closest(".mon").dataset.id);
   if (!confirm(`Удалить «${f.name}» вместе с собранными объявлениями?`)) return;
   await api("/api/filters/" + f.id, { method: "DELETE" });
   await loadFilters();
   loadFeed();
+});
+let aiFor = null;
+function openAI(f) {
+  aiFor = f.id;
+  $("#ai-name").textContent = f.name;
+  $("#ai-text").value = f.ai_prompt || "";
+  $("#ai-dlg").returnValue = "";
+  $("#ai-dlg").showModal();
+  $("#ai-text").focus();
+}
+$("#ai-dlg").addEventListener("close", async () => {
+  if ($("#ai-dlg").returnValue !== "ok") return;
+  try {
+    await api("/api/monitors/" + aiFor, { method: "PATCH", body: { ai_prompt: $("#ai-text").value } });
+    await loadFilters();
+    loadStatus();
+  } catch (e) { $("#mon-note").textContent = "Не удалось сохранить: " + e.message; }
 });
 $("#mon-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -434,6 +456,7 @@ $("#probe-save").onclick = async () => {
 async function loadSettings() {
   const s = await api("/api/settings");
   $("#s-token").value = s.tg_token; $("#s-chat").value = s.tg_chat_id; $("#s-minscore").value = s.tg_min_score || 0;
+  $("#s-aimodel").value = s.ai_model; $("#s-aidaily").value = s.ai_daily || 1000;
 }
 $("#s-save").onclick = async () => {
   await api("/api/settings", { method: "POST", body: { tg_token: $("#s-token").value, tg_chat_id: $("#s-chat").value, tg_min_score: $("#s-minscore").value } });
@@ -443,6 +466,25 @@ $("#s-test").onclick = async () => {
   $("#s-msg").textContent = "Отправляю…";
   const r = await api("/api/settings/test-telegram", { method: "POST" });
   $("#s-msg").textContent = r.ok ? "Отправлено ✔" : "Не удалось — проверьте токен и chat id";
+};
+
+$("#s-find").onclick = async () => {
+  $("#s-msg").textContent = "Ищу…";
+  try {
+    await api("/api/settings", { method: "POST", body: { tg_token: $("#s-token").value.trim() } });
+    const r = await api("/api/settings/find-chat", { method: "POST" });
+    $("#s-chat").value = r.chat_id;
+    $("#s-msg").textContent = `Нашёл чат: ${r.name}`;
+  } catch (e) { $("#s-msg").textContent = e.message; }
+};
+const saveAI = () => api("/api/settings", { method: "POST", body: { ai_model: $("#s-aimodel").value.trim(), ai_daily: $("#s-aidaily").value } });
+$("#s-aisave").onclick = async () => { await saveAI(); $("#s-aimsg").textContent = "Сохранено"; };
+$("#s-aitest").onclick = async () => {
+  const b = $("#s-aitest");
+  b.disabled = true; $("#s-aimsg").textContent = "Спрашиваю, до минуты…";
+  try { await saveAI(); await api("/api/settings/test-ai", { method: "POST" }); $("#s-aimsg").textContent = "Работает ✔"; loadStatus(); }
+  catch (e) { $("#s-aimsg").textContent = e.message; }
+  finally { b.disabled = false; }
 };
 
 /* ---------------- init ---------------- */
@@ -455,7 +497,7 @@ $("#s-test").onclick = async () => {
   await loadFeed();
   loadStatus();
   const tab = location.hash.slice(1);
-  if (tab && !simple()) $(`nav button[data-tab="${tab}"]`)?.click();
+  if (tab) $(simple() ? `nav button:not(.adv)[data-tab="${tab}"]` : `nav button[data-tab="${tab}"]`)?.click();
   setInterval(() => {
     loadStatus();
     loadFilters();
