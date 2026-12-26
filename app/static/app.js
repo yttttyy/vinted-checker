@@ -27,6 +27,28 @@ async function api(path, opts = {}) {
 let META = { domains: [], statuses: {} };
 let FILTERS = [];
 
+/* ---------------- simple / advanced mode ---------------- */
+const simple = () => document.body.classList.contains("simple");
+const ADV_SORTS = [["score", "score"], ["profit", "профит"], ["discount", "скидка"]];
+function applyMode(advanced) {
+  document.body.classList.toggle("simple", !advanced);
+  $("#mode").checked = advanced;
+  const sort = $("#feed-sort");
+  ADV_SORTS.forEach(([v, t]) => {
+    const o = [...sort.options].find((x) => x.value === v);
+    if (advanced && !o) sort.add(new Option(t, v));
+    if (!advanced && o) o.remove();
+  });
+}
+applyMode(localStorage.getItem("mode") === "advanced");
+$("#mode").addEventListener("change", (e) => {
+  localStorage.setItem("mode", e.target.checked ? "advanced" : "simple");
+  applyMode(e.target.checked);
+  if (simple()) $('nav button[data-tab="feed"]').click();
+  loadStatus();
+  loadFeed();
+});
+
 /* ---------------- tabs ---------------- */
 $$("nav button").forEach((b) =>
   b.addEventListener("click", () => {
@@ -43,7 +65,7 @@ $$("nav button").forEach((b) =>
 async function loadStatus() {
   try {
     const s = await api("/api/status");
-    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${Object.keys(s.transport || {}).length ? "доступ: " + Object.values(s.transport).map((m) => (m === "api" ? "API" : "страница каталога")).join("/") + " · " : ""}${s.items} объявл. · сделок за 24ч: ${s.deals_24h}${s.running.length ? " · сканирую…" : ""}`;
+    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${Object.keys(s.transport || {}).length ? "доступ: " + Object.values(s.transport).map((m) => (m === "api" ? "API" : "страница каталога")).join("/") + " · " : ""}${s.items} объявл.${simple() ? "" : ` · сделок за 24ч: ${s.deals_24h}`}${s.running.length ? " · сканирую…" : ""}`;
   } catch {
     $("#status").innerHTML = `<span class="dot" style="background:var(--bad)"></span>нет связи с сервером`;
   }
@@ -53,26 +75,26 @@ async function loadStatus() {
 let feedOffset = 0;
 function card(it) {
   const img = it.photo ? `style="background-image:url('${esc(it.photo)}')"` : "";
-  return `<div class="item ${it.is_deal ? "deal" : ""}" data-id="${it.id}">
+  return `<div class="item ${it.is_deal ? "deal" : ""}" data-id="${it.id}" data-url="${esc(it.url)}">
     <div class="thumb" ${img}>${it.photo ? "" : "◇"}
-      ${it.discount != null ? `<span class="badge ${it.discount > 0 ? "good" : "bad"}">${it.discount > 0 ? "−" : "+"}${Math.abs(Math.round(it.discount * 100))}%</span>` : ""}
-      <span class="badge score">${Math.round(it.score || 0)}</span>
+      ${it.discount != null ? `<span class="adv badge ${it.discount > 0 ? "good" : "bad"}">${it.discount > 0 ? "−" : "+"}${Math.abs(Math.round(it.discount * 100))}%</span>` : ""}
+      <span class="adv badge score">${Math.round(it.score || 0)}</span>
       <button class="star" data-star="${it.id}" title="В избранное">${it.starred ? "★" : "☆"}</button>
     </div>
     <div class="body">
       <div class="title" title="${esc(it.title)}">${esc(it.title)}</div>
       <div class="meta">${esc(it.brand || "без бренда")} · ${esc(it.size)} · ${esc(it.status)}</div>
-      <div class="prices"><span class="p">${money(it.price)} ${esc(it.currency === "EUR" ? "€" : it.currency)}</span><span class="muted">рынок ${money(it.ref_price, 0)}</span></div>
-      <div class="kpis"><span class="${sign(it.profit)}">профит ${it.profit != null ? (it.profit >= 0 ? "+" : "") + money(it.profit) : "—"}</span><span>ROI ${pct(it.roi)}</span></div>
+      <div class="prices"><span class="p">${money(it.price)} ${esc(it.currency === "EUR" ? "€" : it.currency)}</span><span class="muted adv">рынок ${money(it.ref_price, 0)}</span></div>
+      <div class="kpis adv"><span class="${sign(it.profit)}">профит ${it.profit != null ? (it.profit >= 0 ? "+" : "") + money(it.profit) : "—"}</span><span>ROI ${pct(it.roi)}</span></div>
       <div class="meta">${esc(it.filter_name)} · ${ago(it.first_seen)}${it.state && it.state !== "active" ? ` · <b class="warn">${{ sold: "продано", reserved: "резерв", gone: "снято" }[it.state] || it.state}</b>` : ""}</div>
     </div></div>`;
 }
 async function loadFeed(append = false) {
   if (!append) feedOffset = 0;
   const p = new URLSearchParams({
-    deals_only: $("#feed-deals").checked,
+    deals_only: !simple() && $("#feed-deals").checked,
     starred: $("#feed-starred").checked,
-    min_score: $("#feed-score").value || 0,
+    min_score: simple() ? 0 : $("#feed-score").value || 0,
     sort: $("#feed-sort").value,
     q: $("#feed-q").value,
     limit: 60,
@@ -82,7 +104,7 @@ async function loadFeed(append = false) {
   const r = await api("/api/items?" + p);
   const html = r.items.map(card).join("");
   if (append) $("#feed").insertAdjacentHTML("beforeend", html);
-  else $("#feed").innerHTML = html || `<div class="empty">Пока пусто. ${FILTERS.length ? "Подождите следующего скана или ослабьте условия." : "Создайте фильтр во вкладке «Фильтры»."}</div>`;
+  else $("#feed").innerHTML = html || `<div class="empty">Пока пусто. ${FILTERS.length ? "Дождитесь следующей проверки или расширьте лимит цены." : "Вставьте ссылку на категорию Vinted в поле выше."}</div>`;
   feedOffset += r.items.length;
   $("#feed-count").textContent = `${r.total} шт.`;
   $("#feed-more").style.display = feedOffset < r.total ? "" : "none";
@@ -101,7 +123,9 @@ $("#feed").addEventListener("click", async (e) => {
     return;
   }
   const c = e.target.closest(".item");
-  if (c) openItem(c.dataset.id);
+  if (!c) return;
+  if (simple()) window.open(c.dataset.url, "_blank", "noopener");
+  else openItem(c.dataset.id);
 });
 
 /* ---------------- item detail ---------------- */
@@ -157,22 +181,86 @@ function strip(prices, mark, ref) {
   </svg>`;
 }
 
+/* ---------------- monitors ---------------- */
+function renderMonitors() {
+  const box = $("#monitors");
+  if (box.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox])")) return; // do not disturb typing
+  box.innerHTML = FILTERS.map((f) => `<div class="mon ${f.enabled ? "" : "off"}" data-id="${f.id}">
+    <input type="checkbox" data-k="enabled" ${f.enabled ? "checked" : ""} title="Включить или поставить на паузу" aria-label="Мониторинг включён">
+    <input class="name" data-k="name" value="${esc(f.name)}" title="Нажмите, чтобы переименовать" aria-label="Название">
+    <span class="limits">от <input type="number" min="0" step="any" data-k="show_from" value="${f.show_from ?? ""}" aria-label="Цена от"> до <input type="number" min="0" step="any" data-k="show_to" value="${f.show_to ?? ""}" aria-label="Цена до"> €</span>
+    <span class="info">${!f.enabled ? "на паузе" : f.last_run ? `проверено ${ago(f.last_run)}` : "первая проверка…"} · собрано ${f.total_items}</span>
+    <button class="small ghost" data-del title="Удалить" aria-label="Удалить">✕</button>
+    ${f.last_error ? `<div class="err">${esc(f.last_error)}</div>` : ""}
+  </div>`).join("");
+}
+async function patchMonitor(input) {
+  const id = input.closest(".mon").dataset.id, k = input.dataset.k;
+  if (!input.validity.valid) return;
+  const v = input.type === "checkbox" ? input.checked : input.type === "number" ? (input.value === "" ? null : Number(input.value)) : input.value.trim();
+  try {
+    await api("/api/monitors/" + id, { method: "PATCH", body: { [k]: v } });
+    $("#mon-note").textContent = "";
+    await loadFilters();
+    await loadFeed();
+  } catch (e) { $("#mon-note").textContent = "Не удалось сохранить: " + e.message; }
+}
+const monTimers = new Map();
+$("#monitors").addEventListener("input", (e) => {
+  const i = e.target;
+  clearTimeout(monTimers.get(i));
+  monTimers.set(i, setTimeout(() => { monTimers.delete(i); patchMonitor(i); }, i.type === "checkbox" ? 0 : 500));
+});
+$("#monitors").addEventListener("click", async (e) => {
+  if (!e.target.closest("[data-del]")) return;
+  const f = FILTERS.find((x) => x.id == e.target.closest(".mon").dataset.id);
+  if (!confirm(`Удалить «${f.name}» вместе с собранными объявлениями?`)) return;
+  await api("/api/filters/" + f.id, { method: "DELETE" });
+  await loadFilters();
+  loadFeed();
+});
+$("#mon-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("#mon-add"), note = $("#mon-note");
+  btn.disabled = true;
+  note.textContent = "Добавляю…";
+  try {
+    const m = await api("/api/monitors", { method: "POST", body: { url: $("#mon-url").value } });
+    $("#mon-url").value = "";
+    note.textContent = m.note || "";
+    await loadFilters();
+    // show the first batch as soon as it is there
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      await loadFilters();
+      const f = FILTERS.find((x) => x.id === m.id);
+      if (!f || f.last_run) break;
+      btn.disabled = false;
+    }
+    loadFeed();
+    loadStatus();
+  } catch (err) { note.textContent = err.message; }
+  finally { btn.disabled = false; }
+});
+
 /* ---------------- filters ---------------- */
 async function loadFilters() {
   FILTERS = await api("/api/filters");
   const sel = (id, all) => {
     const el = $(id), cur = el.value;
-    el.innerHTML = (all ? `<option value="">Все фильтры</option>` : "") + FILTERS.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("");
+    el.innerHTML = (all ? `<option value="">Все мониторинги</option>` : "") + FILTERS.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("");
     if ([...el.options].some((o) => o.value === cur)) el.value = cur;
   };
   sel("#feed-filter", true);
   sel("#an-filter", false);
+  renderMonitors();
   $("#filters-table tbody").innerHTML = FILTERS.length ? FILTERS.map((f) => {
     const params = [
       f.search_text && `«${esc(f.search_text)}»`,
       f.catalog_ids && `кат: ${esc(f.catalog_ids)}`,
       f.brand_ids && `бренды: ${esc(f.brand_ids)}`,
       (f.price_from || f.price_to) && `${f.price_from ?? 0}–${f.price_to ?? "∞"} €`,
+      (f.show_from != null || f.show_to != null) && `в ленте ${f.show_from ?? 0}–${f.show_to ?? "∞"} €`,
       f.status_ids && f.status_ids.split(",").map((s) => META.statuses[s] || s).join("/"),
       f.exclude_words && `−${esc(f.exclude_words)}`,
       f.extra_params && `+ ${esc(f.extra_params)}`,
@@ -367,9 +455,10 @@ $("#s-test").onclick = async () => {
   await loadFeed();
   loadStatus();
   const tab = location.hash.slice(1);
-  if (tab) $(`nav button[data-tab="${tab}"]`)?.click();
+  if (tab && !simple()) $(`nav button[data-tab="${tab}"]`)?.click();
   setInterval(() => {
     loadStatus();
+    loadFilters();
     if ($("#tab-feed").classList.contains("active") && !$("#item-dlg").open && feedOffset <= 60) loadFeed();
   }, 15000);
 })();

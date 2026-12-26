@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -140,9 +141,53 @@ async def parse_url(u: UrlIn):
     return await resolve_url(u.url)
 
 
+# ---------------- monitors (simple mode: link in, feed out) ----------------
+
+class MonitorIn(BaseModel):
+    url: str
+
+
+class MonitorPatch(BaseModel):
+    name: Optional[str] = None
+    show_from: Optional[float] = None
+    show_to: Optional[float] = None
+    enabled: Optional[bool] = None
+
+
+@app.post("/api/monitors")
+async def create_monitor(m: MonitorIn):
+    """Create a filter from just a link. A price range in the link becomes the feed
+    limit, so it can be changed later without losing already collected listings."""
+    p = await resolve_url(m.url)
+    if not has_search(p):
+        raise HTTPException(400, p.get("note") or "В ссылке нет параметров поиска")
+    slug = re.search(r"/catalog/\d+-([^/?#]+)", m.url)
+    name = (p.get("name_hint") or p.get("search_text") or (slug.group(1).replace("-", " ") if slug else "")
+            or "Категория " + (p.get("catalog_ids") or "без названия"))
+    show_from, show_to = p.pop("price_from", None), p.pop("price_to", None)
+    fields = {k: v for k, v in p.items() if k in FIELDS and v is not None}
+    row = await create_filter(FilterIn(**{**fields, "name": name, "notify": False}))
+    db.execute("UPDATE filters SET show_from=?, show_to=? WHERE id=?", (show_from, show_to, row["id"]))
+    return {**db.one("SELECT * FROM filters WHERE id=?", (row["id"],)), "note": p.get("note")}
+
+
+@app.patch("/api/monitors/{fid}")
+def patch_monitor(fid: int, m: MonitorPatch):
+    d = m.model_dump(exclude_unset=True)
+    if not (d.get("name") or "").strip():
+        d.pop("name", None)
+    if d.get("enabled", 0) is None:
+        d.pop("enabled")
+    if not db.one("SELECT id FROM filters WHERE id=?", (fid,)):
+        raise HTTPException(404)
+    if d:
+        db.execute("UPDATE filters SET %s WHERE id=?" % ",".join(f"{k}=?" for k in d), (*d.values(), fid))
+    return db.one("SELECT * FROM filters WHERE id=?", (fid,))
+
+
 # ---------------- items ----------------
 
-SORTS = {"new": "i.first_seen DESC", "score": "i.score DESC", "profit": "i.profit DESC",
+SORTS = {"new": "i.first_seen DESC, i.id ASC", "score": "i.score DESC", "profit": "i.profit DESC",
          "discount": "i.discount DESC", "price": "i.price ASC"}
 
 
@@ -150,7 +195,8 @@ SORTS = {"new": "i.first_seen DESC", "score": "i.score DESC", "profit": "i.profi
 def list_items(filter_id: Optional[int] = None, deals_only: bool = False, starred: bool = False,
                min_score: float = 0, q: str = "", sort: str = "new", hours: float = 0,
                limit: int = 60, offset: int = 0):
-    where, args = ["i.hidden=0"], []
+    where, args = ["i.hidden=0", "(f.show_from IS NULL OR i.price>=f.show_from)",
+                   "(f.show_to IS NULL OR i.price<=f.show_to)"], []
     if filter_id:
         where.append("i.filter_id=?"); args.append(filter_id)
     if deals_only:
@@ -164,10 +210,11 @@ def list_items(filter_id: Optional[int] = None, deals_only: bool = False, starre
     if hours:
         where.append("i.first_seen>=?"); args.append(db.now() - hours * 3600)
     order = SORTS.get(sort, SORTS["new"])
-    sql = ("SELECT i.*, f.name AS filter_name FROM items i JOIN filters f ON f.id=i.filter_id WHERE "
-           + " AND ".join(where) + f" ORDER BY {order} LIMIT ? OFFSET ?")
+    src = " FROM items i JOIN filters f ON f.id=i.filter_id WHERE " + " AND ".join(where)
+    # one listing can be caught by several monitors: show it once
+    sql = f"SELECT i.*, f.name AS filter_name{src} GROUP BY i.vinted_id ORDER BY {order} LIMIT ? OFFSET ?"
     rows = db.query(sql, (*args, min(limit, 300), offset))
-    total = db.one("SELECT COUNT(*) n FROM items i WHERE " + " AND ".join(where), args)["n"]
+    total = db.one("SELECT COUNT(DISTINCT i.vinted_id) n" + src, args)["n"]
     return {"items": rows, "total": total}
 
 
@@ -195,9 +242,9 @@ class ItemFlags(BaseModel):
 @app.post("/api/items/{iid}")
 def item_flags(iid: int, fl: ItemFlags):
     if fl.starred is not None:
-        db.execute("UPDATE items SET starred=? WHERE id=?", (int(fl.starred), iid))
+        db.execute("UPDATE items SET starred=? WHERE vinted_id=(SELECT vinted_id FROM items WHERE id=?)", (int(fl.starred), iid))
     if fl.hidden is not None:
-        db.execute("UPDATE items SET hidden=? WHERE id=?", (int(fl.hidden), iid))
+        db.execute("UPDATE items SET hidden=? WHERE vinted_id=(SELECT vinted_id FROM items WHERE id=?)", (int(fl.hidden), iid))
     return {"ok": True}
 
 

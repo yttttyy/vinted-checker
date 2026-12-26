@@ -6,10 +6,10 @@
 <title>Vinted Checker</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="simple">
 <header>
   <div class="brand">VINTED<span>checker</span></div>
-  <nav>
+  <nav class="adv">
     <button data-tab="feed" class="active">Лента</button>
     <button data-tab="filters">Фильтры</button>
     <button data-tab="analytics">Аналитика</button>
@@ -17,19 +17,25 @@
     <button data-tab="settings">Настройки</button>
   </nav>
   <div id="status" class="status"></div>
+  <label class="chk"><input type="checkbox" id="mode"> расширенный режим</label>
 </header>
 
 <main>
   <!-- FEED -->
   <section id="tab-feed" class="tab active">
+    <form id="mon-form" class="toolbar">
+      <input id="mon-url" class="grow" aria-label="Ссылка на категорию или поиск Vinted" placeholder="Вставьте ссылку на категорию или поиск с vinted.lt">
+      <button id="mon-add" class="primary">Мониторить</button>
+    </form>
+    <p id="mon-note" class="note" role="status"></p>
+    <div id="monitors" class="monitors"></div>
     <div class="toolbar">
-      <select id="feed-filter"><option value="">Все фильтры</option></select>
-      <label class="chk"><input type="checkbox" id="feed-deals" checked> только сделки</label>
+      <select id="feed-filter" aria-label="Чьи объявления показать"><option value="">Все мониторинги</option></select>
+      <label class="chk adv"><input type="checkbox" id="feed-deals" checked> только сделки</label>
       <label class="chk"><input type="checkbox" id="feed-starred"> избранное</label>
-      <label>score ≥ <input type="number" id="feed-score" value="0" min="0" max="100" class="num"></label>
+      <label class="adv">score ≥ <input type="number" id="feed-score" value="0" min="0" max="100" class="num"></label>
       <select id="feed-sort">
-        <option value="new">новые</option><option value="score">score</option>
-        <option value="profit">профит</option><option value="discount">скидка</option><option value="price">цена</option>
+        <option value="new">сначала новые</option><option value="price">сначала дешёвые</option>
       </select>
       <input type="search" id="feed-q" placeholder="поиск по названию/бренду">
       <span class="muted" id="feed-count"></span>

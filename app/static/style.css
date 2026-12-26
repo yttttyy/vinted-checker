@@ -104,3 +104,18 @@ dialog::backdrop { background: #000b; }
 .mini .t { aspect-ratio: 4/5; background: var(--panel2) center/cover; border-radius: 6px; margin-bottom: 4px; }
 a { color: var(--accent); }
 .empty { padding: 50px; text-align: center; color: var(--muted); }
+
+/* simple / advanced mode */
+body.simple .adv { display: none !important; }
+body.simple .item.deal { border-color: var(--line); }
+body.simple .item.deal:hover { border-color: var(--accent); }
+.monitors { margin-bottom: 18px; }
+.mon { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.mon.off { opacity: .55; }
+.mon .name { flex: 1 1 180px; min-width: 0; font-weight: 600; background: none; border-color: transparent; }
+.mon .name:hover, .mon .name:focus { border-color: var(--line); background: var(--panel2); }
+.mon .limits { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+.mon .limits input { width: 78px; }
+.mon .info { color: var(--muted); font-size: 12px; min-width: 190px; }
+.mon .err { flex-basis: 100%; }
+@media (max-width: 700px) { header { flex-wrap: wrap; gap: 8px 16px; } nav { flex-wrap: wrap; } main { padding: 12px; } }
