@@ -230,7 +230,7 @@ let aiFor = null;
 function openAI(f) {
   aiFor = f.id;
   $("#ai-name").textContent = f.name;
-  $("#ai-text").value = f.ai_prompt || "";
+  $("#ai-text").value = f.ai_prompt || FILTERS.findLast((x) => x.ai_prompt)?.ai_prompt || ""; // offer the last request
   $("#ai-dlg").returnValue = "";
   $("#ai-dlg").showModal();
   $("#ai-text").focus();
@@ -249,12 +249,14 @@ $("#mon-form").addEventListener("submit", async (e) => {
   btn.disabled = true;
   note.textContent = "Добавляю…";
   try {
-    const m = await api("/api/monitors", { method: "POST", body: { url: $("#mon-url").value } });
+    let m;
+    for (const url of $("#mon-url").value.split(/\s+(?=https?:\/\/)/)) m = await api("/api/monitors", { method: "POST", body: { url } }); // several links at once
     $("#mon-url").value = "";
     note.textContent = m.note || "";
     await loadFilters();
     // show the first batch as soon as it is there
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 120; i++) {
+      if (i && i % 4 === 0) loadFeed();
       await new Promise((r) => setTimeout(r, 1500));
       await loadFilters();
       loadStatus();

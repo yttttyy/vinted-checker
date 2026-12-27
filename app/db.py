@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS items (
     UNIQUE(filter_id, vinted_id)
 );
 CREATE INDEX IF NOT EXISTS ix_items_filter_seen ON items(filter_id, first_seen);
+CREATE INDEX IF NOT EXISTS ix_items_vinted ON items(vinted_id);
 CREATE INDEX IF NOT EXISTS ix_items_deal ON items(is_deal, first_seen);
 CREATE TABLE IF NOT EXISTS price_history (
     vinted_id INTEGER, price REAL, ts REAL

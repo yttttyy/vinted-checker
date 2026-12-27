@@ -5,7 +5,7 @@ import random
 import time
 
 from . import analyzer, db, notify
-from .vinted import DEFAULT_DOMAIN, get_client
+from .vinted import DEFAULT_DOMAIN, VintedError, get_client
 
 log = logging.getLogger("scanner")
 
@@ -16,6 +16,7 @@ EVAL_COLS = ["ref_price", "ref_n", "ref_level", "cost", "expected_sale", "profit
 
 # The relevance order changes slowly, so it is read deeper but less often.
 REL_PAGES = 3
+REL_FIRST_PAGES = 10  # the first time take everything Vinted gives (960 listings)
 REL_INTERVAL = 600
 
 _running: set[int] = set()
@@ -39,8 +40,14 @@ async def fetch(client, f: dict, force: bool) -> list[dict]:
         for it in await client.search({**f, "order": "newest_first"}):
             found.setdefault(it["vinted_id"], it)
     if mode != "new" and (force or not f.get("last_rel") or db.now() - f["last_rel"] >= REL_INTERVAL):
-        for page in range(1, REL_PAGES + 1):
-            batch = await client.search({**f, "order": "relevance"}, page=page)
+        for page in range(1, (REL_PAGES if f.get("last_rel") else REL_FIRST_PAGES) + 1):
+            try:
+                batch = await client.search({**f, "order": "relevance"}, page=page)
+            except VintedError as e:
+                if page == 1:
+                    raise
+                log.warning("filter %s: stopped at page %s: %s", f["id"], page, e)
+                return list(found.values())  # keep what we have, go deep again next time
             for it in batch:
                 found.setdefault(it["vinted_id"], it)
             if len(batch) < 90:  # last page (a full one may lack a row or two)

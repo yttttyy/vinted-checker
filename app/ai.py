@@ -24,7 +24,7 @@ log = logging.getLogger("ai")
 
 BATCH = 12          # listings per request
 COLS, CELL_W, CELL_H, LABEL = 4, 380, 500, 34
-MAX_AGE = 2 * 86400  # do not look at listings found earlier than this
+MAX_AGE = 7 * 86400  # do not look at listings found earlier than this
 TIMEOUT = 300
 RETRY_AFTER = 600    # pause after a failure (no quota, not signed in, ...)
 DEFAULT_DAILY = 1000
@@ -163,7 +163,7 @@ def contact_sheet(images: list) -> Image.Image:
 # ---------- pipeline ----------
 
 def checked_today() -> int:
-    return db.one("SELECT COUNT(*) n FROM items WHERE ai_ts>=?", (db.now() - 86400,))["n"]
+    return db.one("SELECT COUNT(DISTINCT vinted_id) n FROM items WHERE ai_ts>=?", (db.now() - 86400,))["n"]
 
 
 def daily_limit() -> int:
@@ -196,8 +196,21 @@ async def judge(f: dict, items: list[dict]) -> dict[int, tuple[str, str]]:
     return out
 
 
+def reuse_verdicts() -> None:
+    """A listing caught by several monitors with the same request is judged once."""
+    db.execute("UPDATE items SET (ai_match, ai_reason, ai_ts, ai_sent) = ("
+               "  SELECT o.ai_match, o.ai_reason, o.ai_ts, o.ai_sent FROM items o JOIN filters fo ON fo.id=o.filter_id "
+               "  WHERE o.vinted_id=items.vinted_id AND o.ai_match IS NOT NULL AND fo.ai_prompt="
+               "    (SELECT ai_prompt FROM filters WHERE id=items.filter_id) LIMIT 1) "
+               "WHERE ai_match IS NULL AND first_seen>=? AND EXISTS ("
+               "  SELECT 1 FROM items o JOIN filters fo ON fo.id=o.filter_id "
+               "  WHERE o.vinted_id=items.vinted_id AND o.ai_match IS NOT NULL AND fo.ai_prompt<>'' AND fo.ai_prompt="
+               "    (SELECT ai_prompt FROM filters WHERE id=items.filter_id))", (db.now() - MAX_AGE,))
+
+
 async def process_batch() -> bool:
     """Judge one batch. False when there is nothing to do."""
+    reuse_verdicts()
     room = daily_limit() - checked_today()
     if room <= 0:
         return False
@@ -222,7 +235,8 @@ async def send_matches() -> None:
     if not notify.configured():
         return
     rows = db.query("SELECT i.*, f.name AS filter_name FROM items i JOIN filters f ON f.id=i.filter_id "
-                    "WHERE i.ai_match IN ('yes','maybe') AND i.ai_sent=0 AND i.ai_ts>=? ORDER BY i.id LIMIT 20",
+                    "WHERE i.ai_match IN ('yes','maybe') AND i.ai_sent=0 AND i.ai_ts>=? "
+                    "GROUP BY i.vinted_id ORDER BY i.id LIMIT 20",
                     (db.now() - MAX_AGE,))
     async with httpx.AsyncClient(timeout=20) as c:
         for it in rows:
@@ -235,7 +249,7 @@ async def send_matches() -> None:
                 jpg = buf.getvalue()
             if not await notify.send_ai_match(it, jpg):
                 return  # try again on the next round
-            db.execute("UPDATE items SET ai_sent=1 WHERE id=?", (it["id"],))
+            db.execute("UPDATE items SET ai_sent=1 WHERE vinted_id=?", (it["vinted_id"],))
             await asyncio.sleep(1.1)  # Telegram: about one message per second per chat
 
 
