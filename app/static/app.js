@@ -65,7 +65,7 @@ $$("nav button").forEach((b) =>
 async function loadStatus() {
   try {
     const s = await api("/api/status");
-    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${Object.keys(s.transport || {}).length ? "доступ: " + Object.values(s.transport).map((m) => (m === "api" ? "API" : "страница каталога")).join("/") + " · " : ""}${s.items} объявл.${simple() ? "" : ` · сделок за 24ч: ${s.deals_24h}`}${s.running.length ? " · сканирую…" : ""}${s.ai.today ? ` · ИИ за сутки: ${s.ai.today}/${s.ai.limit}` : ""}`;
+    $("#status").innerHTML = `<span class="dot"></span>${s.demo ? "ДЕМО · " : ""}${Object.keys(s.transport || {}).length ? "доступ: " + Object.values(s.transport).map((m) => (m === "api" ? "API" : "страница каталога")).join("/") + " · " : ""}${s.items} объявл.${simple() ? "" : ` · сделок за 24ч: ${s.deals_24h}`}${s.waiting ? ` · жду Vinted: ${esc(s.waiting)}` : s.running.length ? " · сканирую…" : ""}${s.ai.today ? ` · ИИ за сутки: ${s.ai.today}/${s.ai.limit}` : ""}`;
     $("#ai-note").textContent = !FILTERS.some((f) => f.ai_prompt) ? "" : s.ai.error ? `ИИ остановился, повтор через 10 минут. ${s.ai.error}` : s.ai.today >= s.ai.limit ? "Суточный лимит ИИ исчерпан. Его можно поднять в настройках." : "";
   } catch {
     $("#status").innerHTML = `<span class="dot" style="background:var(--bad)"></span>нет связи с сервером`;
@@ -187,10 +187,11 @@ function strip(prices, mark, ref) {
 /* ---------------- monitors ---------------- */
 function renderMonitors() {
   const box = $("#monitors");
-  if (box.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox])")) return; // do not disturb typing
+  if (box.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox]), select")) return; // do not disturb typing
   box.innerHTML = FILTERS.map((f) => `<div class="mon ${f.enabled ? "" : "off"}" data-id="${f.id}">
     <input type="checkbox" data-k="enabled" ${f.enabled ? "checked" : ""} title="Включить или поставить на паузу" aria-label="Мониторинг включён">
     <input class="name" data-k="name" value="${esc(f.name)}" title="Нажмите, чтобы переименовать" aria-label="Название">
+    <select data-k="sort_mode" aria-label="Что брать с Vinted" title="По релевантности — как на сайте по умолчанию, меньше мусора. Новые — всё подряд по времени.">${[["relevance", "по релевантности"], ["new", "новые"], ["both", "и то и другое"]].map(([v, t]) => `<option value="${v}" ${f.sort_mode === v ? "selected" : ""}>${t}</option>`).join("")}</select>
     <span class="limits">от <input type="number" min="0" step="any" data-k="show_from" value="${f.show_from ?? ""}" aria-label="Цена от"> до <input type="number" min="0" step="any" data-k="show_to" value="${f.show_to ?? ""}" aria-label="Цена до"> €</span>
     <span class="info">${!f.enabled ? "на паузе" : f.last_run ? `проверено ${ago(f.last_run)}` : "первая проверка…"} · собрано ${f.total_items}${f.ai_prompt ? `<br>ИИ: проверено ${f.ai_checked}, подошло ${f.ai_yes}, возможно ${f.ai_maybe}${f.ai_queue ? `, в очереди ${f.ai_queue}` : ""}` : ""}</span>
     <button class="small ${f.ai_prompt ? "on" : "ghost"}" data-ai title="Отбор с помощью ИИ">ИИ</button>
@@ -202,6 +203,7 @@ async function patchMonitor(input) {
   const id = input.closest(".mon").dataset.id, k = input.dataset.k;
   if (!input.validity.valid) return;
   const v = input.type === "checkbox" ? input.checked : input.type === "number" ? (input.value === "" ? null : Number(input.value)) : input.value.trim();
+  if (input.tagName === "SELECT") input.blur(); // let the row refresh
   try {
     await api("/api/monitors/" + id, { method: "PATCH", body: { [k]: v } });
     $("#mon-note").textContent = "";
@@ -213,7 +215,7 @@ const monTimers = new Map();
 $("#monitors").addEventListener("input", (e) => {
   const i = e.target;
   clearTimeout(monTimers.get(i));
-  monTimers.set(i, setTimeout(() => { monTimers.delete(i); patchMonitor(i); }, i.type === "checkbox" ? 0 : 500));
+  monTimers.set(i, setTimeout(() => { monTimers.delete(i); patchMonitor(i); }, i.type === "checkbox" || i.tagName === "SELECT" ? 0 : 500));
 });
 $("#monitors").addEventListener("click", async (e) => {
   if (e.target.closest("[data-ai]")) return openAI(FILTERS.find((x) => x.id == e.target.closest(".mon").dataset.id));
@@ -252,9 +254,10 @@ $("#mon-form").addEventListener("submit", async (e) => {
     note.textContent = m.note || "";
     await loadFilters();
     // show the first batch as soon as it is there
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 1500));
       await loadFilters();
+      loadStatus();
       const f = FILTERS.find((x) => x.id === m.id);
       if (!f || f.last_run) break;
       btn.disabled = false;

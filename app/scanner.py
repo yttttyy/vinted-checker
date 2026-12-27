@@ -14,11 +14,42 @@ ITEM_COLS = ["title", "brand", "size", "status", "price", "total", "currency", "
 EVAL_COLS = ["ref_price", "ref_n", "ref_level", "cost", "expected_sale", "profit", "roi",
              "discount", "score", "is_deal"]
 
+# The relevance order changes slowly, so it is read deeper but less often.
+REL_PAGES = 3
+REL_INTERVAL = 600
+
 _running: set[int] = set()
+_tasks: set[asyncio.Task] = set()
+
+
+def spawn(coro) -> None:
+    """Background task; asyncio itself keeps only a weak reference, so hold one."""
+    t = asyncio.create_task(coro)
+    _tasks.add(t)
+    t.add_done_callback(_tasks.discard)
+
+
 status = {"started": None, "loop_errors": 0}
 
 
-async def scan_filter(f: dict) -> dict:
+async def fetch(client, f: dict, force: bool) -> list[dict]:
+    mode = f.get("sort_mode") or "new"
+    found = {}
+    if mode != "relevance":
+        for it in await client.search({**f, "order": "newest_first"}):
+            found.setdefault(it["vinted_id"], it)
+    if mode != "new" and (force or not f.get("last_rel") or db.now() - f["last_rel"] >= REL_INTERVAL):
+        for page in range(1, REL_PAGES + 1):
+            batch = await client.search({**f, "order": "relevance"}, page=page)
+            for it in batch:
+                found.setdefault(it["vinted_id"], it)
+            if len(batch) < 90:  # last page (a full one may lack a row or two)
+                break
+        db.execute("UPDATE filters SET last_rel=? WHERE id=?", (db.now(), f["id"]))
+    return list(found.values())
+
+
+async def scan_filter(f: dict, force: bool = False) -> dict:
     if f["id"] in _running:
         return {"skipped": True}
     _running.add(f["id"])
@@ -27,7 +58,7 @@ async def scan_filter(f: dict) -> dict:
     err = None
     try:
         client = get_client(f.get("domain") or DEFAULT_DOMAIN)
-        items = await client.search(f)
+        items = await fetch(client, f, force)
         fetched = len(items)
         items = [i for i in items if i.get("price") and
                  analyzer.passes_words(i["title"], f.get("include_words"), f.get("exclude_words"))]
@@ -100,11 +131,13 @@ async def loop():
             now = db.now()
             for f in db.query("SELECT * FROM filters WHERE enabled=1"):
                 interval = max(30, int(f["interval_sec"] or 120))
+                if f["sort_mode"] == "relevance":
+                    interval = max(interval, REL_INTERVAL)
                 if not f["last_run"] or now - f["last_run"] >= interval + random.uniform(0, 10):
-                    asyncio.create_task(scan_filter(f))
+                    spawn(scan_filter(f))
             if now - last_starred > 600:
                 last_starred = now
-                asyncio.create_task(check_starred())
+                spawn(check_starred())
             # retention: drop non-starred items older than 60 days
             if random.random() < 0.01:
                 db.execute("DELETE FROM items WHERE starred=0 AND last_seen<?", (now - 60 * 86400,))

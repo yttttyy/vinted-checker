@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -87,12 +87,16 @@ def list_filters():
 
 @app.post("/api/filters")
 async def create_filter(f: FilterIn):
-    d = f.model_dump()
-    fid = db.execute("INSERT INTO filters(%s, created_at) VALUES(%s, ?)" % (",".join(FIELDS), ",".join("?" * len(FIELDS))),
-                     (*[d[k] for k in FIELDS], db.now()))
+    return insert_filter(f.model_dump())
+
+
+def insert_filter(d: dict) -> dict:
+    """Store a filter and start its first scan (call from the event loop)."""
+    fid = db.execute("INSERT INTO filters(%s, created_at) VALUES(%s, ?)" % (",".join(d), ",".join("?" * len(d))),
+                     (*d.values(), db.now()))
     row = db.one("SELECT * FROM filters WHERE id=?", (fid,))
     if row["enabled"]:
-        asyncio.create_task(scanner.scan_filter(row))
+        scanner.spawn(scanner.scan_filter(row))
     return row
 
 
@@ -118,7 +122,7 @@ async def scan_now(fid: int):
     row = db.one("SELECT * FROM filters WHERE id=?", (fid,))
     if not row:
         raise HTTPException(404)
-    return await scanner.scan_filter(row)
+    return await scanner.scan_filter(row, force=True)
 
 
 class UrlIn(BaseModel):
@@ -159,6 +163,7 @@ class MonitorPatch(BaseModel):
     show_to: Optional[float] = None
     enabled: Optional[bool] = None
     ai_prompt: Optional[str] = None
+    sort_mode: Optional[Literal["new", "relevance", "both"]] = None
 
 
 @app.post("/api/monitors")
@@ -171,9 +176,12 @@ async def create_monitor(m: MonitorIn):
     name = p.get("name_hint") or p.get("search_text") or "Категория " + (p.get("catalog_ids") or "без названия")
     show_from, show_to = p.pop("price_from", None), p.pop("price_to", None)
     fields = {k: v for k, v in p.items() if k in FIELDS and v is not None}
-    row = await create_filter(FilterIn(**{**fields, "name": name, "notify": False}))
-    db.execute("UPDATE filters SET show_from=?, show_to=? WHERE id=?", (show_from, show_to, row["id"]))
-    return {**db.one("SELECT * FROM filters WHERE id=?", (row["id"],)), "note": p.get("note")}
+    # show what the person saw on the site: no explicit order there means relevance
+    order = p.get("order") or ("newest_first" if item_ref(m.url) else "relevance")
+    row = insert_filter({**FilterIn(**{**fields, "name": name, "notify": False}).model_dump(),
+                         "show_from": show_from, "show_to": show_to,
+                         "sort_mode": "relevance" if order == "relevance" else "new"})
+    return {**row, "note": p.get("note")}
 
 
 @app.patch("/api/monitors/{fid}")
@@ -186,6 +194,10 @@ def patch_monitor(fid: int, m: MonitorPatch):
     old = db.one("SELECT * FROM filters WHERE id=?", (fid,))
     if not old:
         raise HTTPException(404)
+    if d.get("sort_mode", 0) is None or d.get("sort_mode") == old["sort_mode"]:
+        d.pop("sort_mode")
+    if "sort_mode" in d:
+        d.update(last_run=None, last_rel=None)  # scan right away
     if "ai_prompt" in d:
         d["ai_prompt"] = (d["ai_prompt"] or "").strip()[:4000]
         if d["ai_prompt"] and d["ai_prompt"] != old["ai_prompt"]:  # new request: judge again
@@ -282,6 +294,7 @@ async def probe(p: ProbeIn):
         parsed = await resolve_url(p.url)
         note = parsed.pop("note", None)
         parsed.pop("name_hint", None)
+        parsed.pop("order", None)  # a price order would skew the statistics
         f.update({k: v for k, v in parsed.items() if v not in (None, "")})
     if not has_search(f):
         raise HTTPException(400, note or "В ссылке нет параметров поиска")
@@ -365,6 +378,7 @@ def status():
     modes = {k: getattr(c, "last_mode", None) for k, c in _clients.items() if getattr(c, "last_mode", None)}
     return {**scanner.status, "running": sorted(scanner._running), "demo": os.environ.get("VC_DEMO") == "1",
             "transport": modes,
+            "waiting": next((w for c in _clients.values() if (w := getattr(c, "waiting", None))), None),
             "ai": {"error": ai.status["error"], "busy": ai.status["busy"], "today": ai.checked_today(), "limit": ai.daily_limit()},
             "items": db.one("SELECT COUNT(*) n FROM items")["n"],
             "deals_24h": db.one("SELECT COUNT(*) n FROM items WHERE is_deal=1 AND first_seen>=?", (db.now() - 86400,))["n"]}

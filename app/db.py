@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS filters (
     show_from REAL,  -- price limits applied to the feed only, everything is still collected
     show_to REAL,
     ai_prompt TEXT DEFAULT '',
+    sort_mode TEXT DEFAULT 'new',  -- new | relevance | both
+    last_rel REAL,
     interval_sec INTEGER DEFAULT 120,
     min_profit REAL DEFAULT 5,
     min_discount REAL DEFAULT 0.25,
@@ -89,6 +91,9 @@ def conn() -> sqlite3.Connection:
                 _conn.execute(f"ALTER TABLE filters ADD COLUMN {col} REAL")
         if "ai_prompt" not in cols:
             _conn.execute("ALTER TABLE filters ADD COLUMN ai_prompt TEXT DEFAULT ''")
+        if "sort_mode" not in cols:
+            _conn.execute("ALTER TABLE filters ADD COLUMN sort_mode TEXT DEFAULT 'new'")
+            _conn.execute("ALTER TABLE filters ADD COLUMN last_rel REAL")
         icols = {r[1] for r in _conn.execute("PRAGMA table_info(items)")}
         for col, typ in (("ai_match", "TEXT"), ("ai_reason", "TEXT"), ("ai_ts", "REAL"), ("ai_sent", "INTEGER DEFAULT 0")):
             if col not in icols:

@@ -25,9 +25,8 @@ import httpx
 
 log = logging.getLogger("vinted")
 
+# Checked 2026-12-27: Vinted answers 403 to this client when it claims to be Chrome.
 USER_AGENTS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0",
 ]
 
@@ -156,7 +155,7 @@ def _ids(v) -> list[str]:
 
 def api_params(f: dict, page: int = 1) -> dict:
     """Query for api.vinted.<tld>/svc-catalogue/items."""
-    p = {"page": page, "per_page": 96, "order": "newest_first"}
+    p = {"page": page, "per_page": 96, "order": f.get("order") or "newest_first"}
     if f.get("search_text"):
         p["search_text"] = f["search_text"]
     for field, attr in (("catalog_ids", "catalog"), ("brand_ids", "brand"),
@@ -174,7 +173,7 @@ def api_params(f: dict, page: int = 1) -> dict:
 
 def page_params(f: dict, page: int = 1) -> list[tuple[str, str]]:
     """Query for www.vinted.<tld>/catalog — exactly what the website puts in its URL."""
-    p: list[tuple[str, str]] = [("order", "newest_first"), ("page", str(page))]
+    p: list[tuple[str, str]] = [("order", f.get("order") or "newest_first"), ("page", str(page))]
     if f.get("search_text"):
         p.append(("search_text", f["search_text"]))
     for field, name in (("catalog_ids", "catalog[]"), ("brand_ids", "brand_ids[]"),
@@ -232,6 +231,7 @@ def parse_catalog_url(url: str) -> dict:
         "status_ids": multi("status_ids[]", "status_ids", "status[]"),
         "price_from": _money(first("price_from")),
         "price_to": _money(first("price_to")),
+        "order": first("order") or "",  # the site omits it for its default, relevance
         "extra_params": urlencode([(k, v) for k, v in pairs if k not in _KNOWN], safe="[]"),
     }
     # filters inside the path: /catalog/3678-headphones, /brand/113926-sony,
@@ -348,6 +348,7 @@ class VintedClient:
         self.proxy = proxy or os.environ.get("VC_PROXY") or None
         self.mode = (os.environ.get("VC_MODE") or "auto").lower()  # auto | api | page
         self.last_mode = None
+        self.waiting = None  # why the current request is being retried, for the UI
         self._api_retry_at = 0.0
         self._client: httpx.AsyncClient | None = None
         self._session_ok = False
@@ -393,7 +394,18 @@ class VintedClient:
             await asyncio.sleep(wait)
         self._last_req = time.time()
 
+    def _retry(self, why: str) -> str:
+        log.warning("vinted.%s: %s, повторяю", self.domain, why)
+        self.waiting = why
+        return why
+
     async def _get(self, url: str, params, headers_fn) -> httpx.Response:
+        try:
+            return await self._get_retrying(url, params, headers_fn)
+        finally:
+            self.waiting = None
+
+    async def _get_retrying(self, url: str, params, headers_fn) -> httpx.Response:
         """GET with session bootstrap, throttling and retries on 401/403/429/network.
         Returns the response for any other status; the caller interprets it."""
         last = ""
@@ -404,21 +416,21 @@ class VintedClient:
                 await self._throttle()
                 r = await self._client.get(url, params=params, headers=headers_fn())
             except httpx.HTTPError as e:
-                last = f"сеть: {e.__class__.__name__}: {e}"
+                last = self._retry(f"сеть: {e.__class__.__name__}: {e}")
                 self._session_ok = False
                 await asyncio.sleep(3 * (attempt + 1))
                 continue
             except VintedError as e:
-                last = str(e)
+                last = self._retry(str(e))
                 await asyncio.sleep(5 * (attempt + 1))
                 continue
             if r.status_code in (401, 403):
-                last = f"HTTP {r.status_code} (сессия истекла или защита от ботов)"
+                last = self._retry(f"HTTP {r.status_code} (сессия истекла или защита от ботов)")
                 self._session_ok = False
                 await asyncio.sleep(3 * (attempt + 1))
                 continue
             if r.status_code == 429:
-                last = "HTTP 429 (слишком частые запросы)"
+                last = self._retry("HTTP 429 (слишком частые запросы)")
                 await asyncio.sleep(20 * (attempt + 1))
                 continue
             return r
